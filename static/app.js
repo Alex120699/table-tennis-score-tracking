@@ -59,12 +59,22 @@ const STATUS_TEXT = { running: "analizando", done: "completo", stopped: "detenid
 // =========================================================== router
 const VIEWS = { history: "view-history", new: "view-new", match: "view-match", players: "view-players", player: "view-player" };
 let currentView = null, currentMatchId = null;
+let matchTab = "score", matchPoint = null;  // pestaña de la ficha y punto 3D pedido en la dirección
 
 function route() {
   const h = location.hash || "#/";
   let view = "history", arg = null;
   if (h.startsWith("#/nuevo")) { view = "new"; arg = new URLSearchParams(h.split("?")[1] || ""); }
-  else if (h.startsWith("#/partido/")) { view = "match"; arg = parseInt(h.split("/")[2], 10); }
+  else if (h.startsWith("#/partido/")) {
+    const parts = h.split("/");
+    view = "match"; arg = parseInt(parts[2], 10);
+    matchTab = parts[3] === "analisis" ? "analysis" : parts[3] === "3d" ? "points" : "score";
+    matchPoint = parts[3] === "3d" && parts[4] !== undefined ? parseInt(parts[4], 10) : null;
+    if (currentView === "match" && currentMatchId === arg && M) {  // solo cambia la pestaña: no se recarga la ficha
+      renderTabs(); window.scrollTo(0, 0);
+      return;
+    }
+  }
   else if (h.startsWith("#/jugadores")) view = "players";
   else if (h.startsWith("#/jugador/")) { view = "player"; arg = decodeURIComponent(h.slice("#/jugador/".length)); }
   for (const [k, id] of Object.entries(VIEWS)) $(id).classList.toggle("hidden", k !== view);
@@ -424,8 +434,264 @@ $("btn-run").onclick = async () => {
 // =========================================================== ficha de partido
 let M = null, matchTimer = null, chart = null;
 
+// ---------------------------------------------------------------- pestañas de la ficha y puntos 3D
+let P3 = [];  // puntos reconstruidos en 3D: {id, t_start, score_after, reliability}
+
+function renderTabs() {
+  const id = currentMatchId, has = !!(T3 && T3.has_results);
+  const tab = has ? matchTab : "score";
+  $("m-tabs").classList.toggle("hidden", !has);
+  for (const [name, path] of [["score", ""], ["analysis", "/analisis"], ["points", "/3d"]]) {
+    $(`m-tab-${name}`).href = `#/partido/${id}${path}`;
+    $(`m-tab-${name}`).classList.toggle("active", tab === name);
+  }
+  $("m-score").classList.toggle("hidden", tab !== "score");
+  const frames = { analysis: `/m/${id}/3d/analisis.html`, points: null };
+  if (tab === "points") {
+    const pid = matchPoint !== null && P3.some((p) => p.id === matchPoint) ? matchPoint : P3[0]?.id;
+    frames.points = pid === undefined ? null : `/m/${id}/3d/${pid}/viewer/index.html`;
+  }
+  for (const name of ["analysis", "points"]) {
+    const el = $(`m-frame-${name}`), on = tab === name && !!frames[name];
+    el.classList.toggle("hidden", !on);
+    // Solo se carga al abrir la pestaña; dentro del marco se puede navegar (del análisis a un punto, etc.).
+    if (on && el.dataset.src !== frames[name]) { el.dataset.src = frames[name]; el.src = frames[name]; }
+  }
+}
+
+async function loadPoints3d(id) {
+  try { P3 = await api(`/api/matches/${id}/3d/points`); } catch { P3 = []; }
+  if (currentMatchId !== id) return;
+  renderTabs();
+  if (M) renderEvents();
+}
+
+// ---------------------------------------------------------------- análisis 3D
+let T3 = null, t3Timer = null;
+const STEP_MARK = { done: "✓ ", skipped: "✓ ", running: "● ", error: "✕ ", pending: "" };
+
+async function load3d(id) {
+  clearTimeout(t3Timer);
+  if (currentMatchId !== id) return;
+  try { T3 = await api(`/api/matches/${id}/3d`); } catch { $("m-3d").classList.add("hidden"); return; }
+  if (currentMatchId !== id) return;
+  render3d(id);
+  renderTabs();
+  if (T3.has_results && (!P3.length || P3.matchId !== id || T3.state !== P3.state)) {
+    await loadPoints3d(id); P3.matchId = id; P3.state = T3.state;
+  }
+  if (T3.state === "running") t3Timer = setTimeout(() => load3d(id), 2000);
+}
+
+function render3d(id) {
+  const s = T3, show = (el, on) => $(el).classList.toggle("hidden", !on);
+  show("m-3d", s.available && M && M.status === "done");
+  const running = s.state === "running";
+  let text = "";
+  if (running) {
+    const elapsed = s.started ? Date.now() / 1000 - s.started : 0;
+    const eta = s.progress > 0.03 ? elapsed * (1 - s.progress) / s.progress : null;
+    text = `${(s.progress * 100).toFixed(0)} %` + (s.message ? ` · ${s.message}` : "") + (eta ? ` · quedan ~${fmt(eta)}` : "");
+  } else if (s.state === "error") text = `Error: ${s.error || "desconocido"}`;
+  else if (s.state === "stopped") text = "Detenido; se puede reanudar donde iba";
+  else if (s.state === "interrupted") text = "Se interrumpió; se puede reanudar donde iba";
+  else if (s.state === "done") text = s.stale ? "Hecho, pero el marcador se ha corregido después: conviene repetirlo" : "Completo";
+  else if (!s.configured) text = "Falta marcar la mesa en el vídeo (4 esquinas y los 2 postes de la red)";
+  else text = "Listo para lanzar; tarda alrededor de una hora";
+  $("m-3d-text").textContent = text;
+  $("m-3d-text").classList.toggle("error", s.state === "error");
+  show("m-3d-bar", running);
+  $("m-3d-progress").style.width = (s.progress * 100).toFixed(1) + "%";
+  show("m-3d-steps", s.steps.length > 0 && s.state !== "done");
+  $("m-3d-steps").innerHTML = s.steps.map((p) =>
+    `<span class="${p.state}">${STEP_MARK[p.state] ?? ""}${esc(p.label)}</span>`).join("");
+  show("m-3d-open", s.has_results);
+  $("m-3d-open").href = `/m/${id}/3d/analisis.html`;
+  show("m-3d-log", s.state !== "none");
+  $("m-3d-log").href = `/api/matches/${id}/3d/log`;
+  show("m-3d-stop", running);
+  show("m-3d-mark", !running);
+  $("m-3d-mark").textContent = s.configured ? "Volver a marcar la mesa" : "Marcar la mesa";
+  show("m-3d-start", !running && s.configured);
+  $("m-3d-start").textContent = s.state === "done" ? "Repetir" : ["stopped", "interrupted", "error"].includes(s.state) ? "Reanudar" : "Lanzar";
+}
+
+// ---------------------------------------------------------------- marcar la mesa (6 clics)
+// MK.pts: puntos como fracción de la imagen, en el orden en que se marcan (los 4 primeros son las esquinas).
+const MK = { pts: [], sel: -1, drag: -1, outline: null, ok: false, checkTimer: null, checkSeq: 0, t: 0 };
+const MK_SLOTS = ["Esquina 1", "Esquina 2", "Esquina 3", "Esquina 4", "Poste de la red 1", "Poste de la red 2"];
+
+function openMark() {
+  const id = currentMatchId;
+  MK.pts = (T3.table_points || []).map((p) => [...p]); MK.sel = -1; MK.outline = null; MK.ok = false;
+  MK.t = T3.reference_t ?? Math.round((M.duration || 0) * 0.3);
+  $("mk-range").max = Math.floor(M.duration || 0); $("mk-range").value = MK.t;
+  $("m-mark").classList.remove("hidden");
+  markFrame(id);
+  renderMark();
+  if (MK.pts.length === 6) checkMark();
+  $("m-mark").scrollIntoView({ behavior: "smooth", block: "start" });
+  loadTables(id);
+}
+
+// Mesas de otros partidos: si la cámara estaba en el mismo sitio, se copia y solo hay que comprobar que encaja.
+let MK_TABLES = [];
+async function loadTables(id) {
+  try { MK_TABLES = await api(`/api/matches/${id}/3d/tables`); } catch { MK_TABLES = []; }
+  $("mk-copy-wrap").classList.toggle("hidden", !MK_TABLES.length);
+  $("mk-copy").innerHTML = `<option value="">otro partido…</option>` + MK_TABLES.map((t) =>
+    `<option value="${t.id}">${esc(t.names[0])} vs ${esc(t.names[1])} · ${fmtDate(t.date)}</option>`).join("");
+}
+$("mk-copy").onchange = () => {
+  const t = MK_TABLES.find((x) => String(x.id) === $("mk-copy").value);
+  $("mk-copy").value = "";
+  if (!t) return;
+  MK.pts = t.table_points.map((p) => [...p]); MK.sel = -1;
+  markChanged();
+};
+function closeMark() { $("m-mark").classList.add("hidden"); $("mk-lens").classList.add("hidden"); }
+
+function markFrame(id) {
+  $("mk-time").textContent = fmt(MK.t);
+  $("mk-img").src = `/api/matches/${id}/3d/frame?t=${MK.t}`;
+}
+$("mk-img").onload = () => renderMark();
+$("mk-range").oninput = () => { MK.t = +$("mk-range").value; $("mk-time").textContent = fmt(MK.t); };
+$("mk-range").onchange = () => markFrame(currentMatchId);
+
+function renderMark() {
+  const img = $("mk-img"), W = img.naturalWidth || 1920, H = img.naturalHeight || 1080;
+  const k = W / (img.clientWidth || W);  // px de la imagen por px de pantalla: los trazos no cambian de grosor
+  const svg = $("mk-svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const line = (pts) => pts.map(([x, y]) => `${(x * W).toFixed(1)},${(y * H).toFixed(1)}`).join(" ");
+  let h = "";
+  if (MK.outline) for (const ln of MK.outline)
+    h += `<polyline points="${line(ln)}" fill="none" stroke="${MK.ok ? "#22c55e" : "#ef4444"}" stroke-width="${2 * k}" stroke-linejoin="round"/>`;
+  MK.pts.forEach(([x, y], i) => {
+    const cx = x * W, cy = y * H, r = 9 * k, c = i < 4 ? "#facc15" : "#38bdf8";
+    h += `<g><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#000" stroke-width="${4 * k}" opacity=".55"/>` +
+      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${c}" stroke-width="${(i === MK.sel ? 3 : 2) * k}"/>` +
+      `<path d="M${cx - r * 1.7} ${cy}H${cx - r * .35}M${cx + r * .35} ${cy}H${cx + r * 1.7}M${cx} ${cy - r * 1.7}V${cy - r * .35}M${cx} ${cy + r * .35}V${cy + r * 1.7}" stroke="${c}" stroke-width="${1.5 * k}"/>` +
+      `<text x="${cx + r * 1.3}" y="${cy - r * 1.3}" font-size="${14 * k}" font-family="system-ui,sans-serif" font-weight="700" fill="${c}" stroke="#000" stroke-width="${3 * k}" paint-order="stroke">${i + 1}</text></g>`;
+  });
+  svg.innerHTML = h;
+  $("mk-slots").innerHTML = MK_SLOTS.map((name, i) =>
+    `<span class="${i < MK.pts.length ? "set" : i === MK.pts.length ? "next" : ""}">${i < MK.pts.length ? "✓ " : ""}${name}</span>`).join("");
+  $("mk-save").disabled = !(MK.pts.length === 6 && MK.ok);
+  $("mk-undo").disabled = $("mk-clear").disabled = MK.pts.length === 0;
+  if (MK.pts.length < 6) {
+    $("mk-status").classList.remove("error");
+    $("mk-status").textContent = MK.pts.length < 4 ? `Marca la esquina ${MK.pts.length + 1} de 4` : `Marca lo alto del poste ${MK.pts.length - 3} de 2`;
+  }
+}
+
+function markPos(ev) {  // posición del puntero como fracción de la imagen
+  const r = $("mk-img").getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))];
+}
+function markNear(ev) {  // índice del punto a menos de 14 px de pantalla, o -1
+  const r = $("mk-img").getBoundingClientRect();
+  let best = -1, bd = 14;
+  MK.pts.forEach(([x, y], i) => {
+    const d = Math.hypot(x * r.width - (ev.clientX - r.left), y * r.height - (ev.clientY - r.top));
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+function drawLens(ev) {
+  const img = $("mk-img"), lens = $("mk-lens");
+  if (!img.naturalWidth) return;
+  const r = img.getBoundingClientRect(), fx = (ev.clientX - r.left) / r.width, fy = (ev.clientY - r.top) / r.height;
+  lens.classList.remove("hidden");
+  lens.classList.toggle("right", fx < 0.35 && fy < 0.45);
+  const z = 5, n = 200 / z, ctx = lens.getContext("2d");  // 40 px de la imagen ampliados 5 veces
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 200, 200);
+  ctx.drawImage(img, fx * img.naturalWidth - n / 2, fy * img.naturalHeight - n / 2, n, n, 0, 0, 200, 200);
+  ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(100, 0); ctx.lineTo(100, 88); ctx.moveTo(100, 112); ctx.lineTo(100, 200);
+  ctx.moveTo(0, 100); ctx.lineTo(88, 100); ctx.moveTo(112, 100); ctx.lineTo(200, 100); ctx.stroke();
+}
+function markChanged() {
+  MK.outline = null; MK.ok = false;
+  renderMark();
+  clearTimeout(MK.checkTimer);
+  if (MK.pts.length === 6) MK.checkTimer = setTimeout(checkMark, 250);
+}
+async function checkMark() {
+  const id = currentMatchId, seq = ++MK.checkSeq, st = $("mk-status");
+  st.classList.remove("error"); st.textContent = "Comprobando…";
+  try {
+    const r = await api(`/api/matches/${id}/3d/table`, { points: MK.pts });
+    if (seq !== MK.checkSeq) return;
+    MK.outline = r.outline; MK.ok = r.ok;
+    st.classList.toggle("error", !r.ok);
+    st.textContent = r.ok
+      ? `La cámara que sale de los puntos es coherente (comprueba que el dibujo cae sobre la mesa): error medio ${r.mean_error_px.toFixed(1).replace(".", ",")} px, máximo ${r.max_error_px.toFixed(1).replace(".", ",")} px (a escala 4K)`
+      : `La mesa no encaja (error medio ${r.mean_error_px.toFixed(0)} px): revisa las esquinas y los postes`;
+  } catch (e) { if (seq !== MK.checkSeq) return; st.classList.add("error"); st.textContent = e.message; }
+  renderMark();
+}
+
+$("mk-stage").addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  let i = markNear(ev);
+  if (i < 0) {
+    if (MK.pts.length >= 6) return;
+    MK.pts.push(markPos(ev)); i = MK.pts.length - 1;
+  }
+  MK.sel = MK.drag = i;
+  try { $("mk-stage").setPointerCapture(ev.pointerId); } catch { /* puntero ya soltado */ }
+  markChanged(); drawLens(ev);
+});
+$("mk-stage").addEventListener("pointermove", (ev) => {
+  if (MK.drag >= 0) { MK.pts[MK.drag] = markPos(ev); MK.outline = null; MK.ok = false; renderMark(); }
+  drawLens(ev);
+});
+$("mk-stage").addEventListener("pointerup", () => { if (MK.drag >= 0) { MK.drag = -1; markChanged(); } });
+$("mk-stage").addEventListener("pointerleave", () => { if (MK.drag < 0) $("mk-lens").classList.add("hidden"); });
+window.addEventListener("keydown", (ev) => {
+  if ($("m-mark").classList.contains("hidden") || MK.sel < 0 || MK.sel >= MK.pts.length) return;
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+  if (!d) return;
+  ev.preventDefault();
+  const img = $("mk-img"), step = ev.shiftKey ? 4 : 0.5;  // px de la imagen
+  MK.pts[MK.sel] = [MK.pts[MK.sel][0] + d[0] * step / img.naturalWidth, MK.pts[MK.sel][1] + d[1] * step / img.naturalHeight];
+  markChanged();
+});
+window.addEventListener("resize", () => { if (!$("m-mark").classList.contains("hidden")) renderMark(); });
+$("mk-undo").onclick = () => { MK.pts.pop(); MK.sel = -1; markChanged(); };
+$("mk-clear").onclick = () => { MK.pts = []; MK.sel = -1; markChanged(); };
+$("mk-cancel").onclick = closeMark;
+$("mk-save").onclick = async () => {
+  const id = currentMatchId;
+  try {
+    await api(`/api/matches/${id}/3d/table`, { points: MK.pts, reference_t: MK.t, save: true });
+    closeMark(); load3d(id);
+  } catch (e) { $("mk-status").classList.add("error"); $("mk-status").textContent = e.message; }
+};
+$("m-3d-mark").onclick = openMark;
+
+$("m-3d-start").onclick = async () => {
+  const id = currentMatchId, redo = T3 && T3.state === "done" ? ["ball", "match3d", "players"] : undefined;
+  if (redo && !confirm("Se repetirá el análisis 3D entero (alrededor de una hora). ¿Seguir?")) return;
+  try { T3 = await api(`/api/matches/${id}/3d`, redo ? { redo } : {}); render3d(id); t3Timer = setTimeout(() => load3d(id), 1500); }
+  catch (e) { $("m-3d-text").textContent = e.message; $("m-3d-text").classList.add("error"); }
+};
+$("m-3d-stop").onclick = async () => {
+  const id = currentMatchId;
+  try { T3 = await api(`/api/matches/${id}/3d/stop`, {}); render3d(id); } catch (e) { $("m-3d-text").textContent = e.message; }
+};
+
 async function showMatch(id) {
   clearTimeout(matchTimer);
+  $("m-3d").classList.add("hidden"); closeMark();
+  T3 = null; P3 = [];
+  for (const name of ["analysis", "points"]) { $(`m-frame-${name}`).removeAttribute("src"); delete $(`m-frame-${name}`).dataset.src; }
+  renderTabs();
   editMode = false; editing = null; $("m-edit-error").textContent = "";
   selectedIndex = null; viewT = null;
   $("m-frame-wrap").classList.add("hidden"); $("m-ocr").classList.add("hidden");
@@ -433,6 +699,7 @@ async function showMatch(id) {
   try { M = await api(`/api/matches/${id}`); }
   catch { $("m-banner").textContent = "Partido no encontrado"; return; }
   renderMatch();
+  load3d(id);
   if (M.status === "running") matchTimer = setTimeout(() => refreshMatch(id), 2000);
 }
 async function refreshMatch(id) {
@@ -510,6 +777,15 @@ function renderEvents() {
   if (!canEdit) { editMode = false; editing = null; }
   $("m-th-score").textContent = `${nm[0]} – ${nm[1]}`;
   $("m-th-actions").classList.toggle("hidden", !editMode);
+  // Cada fila es un cambio de marcador; su punto 3D es el que dejó ese mismo marcador.
+  const by3d = new Map(P3.filter((p) => p.score_after).map((p) => [p.score_after.join(","), p]));
+  $("m-th-3d").classList.toggle("hidden", !by3d.size);
+  const link3d = (e) => {
+    if (!by3d.size) return "";
+    const p = by3d.get(e.score.join(","));
+    return `<td>${p ? `<a class="to3d ${esc(p.reliability || "")}" href="#/partido/${M.id}/3d/${p.id}" title="Ver este punto en 3D` +
+      `${p.reliability ? ` (reconstrucción: ${esc(p.reliability)})` : ""}">Ver en 3D</a>` : ""}</td>`;
+  };
   $("m-edit").classList.toggle("hidden", !canEdit);
   $("m-edit").textContent = editMode ? "Terminar corrección" : "Corregir puntos";
   $("m-edit").classList.toggle("primary", editMode);
@@ -524,7 +800,7 @@ function renderEvents() {
     if (editing && !editing.insert && editing.index === i) rows.push(editRow(i, p.t, p.points, p.games, false));
     else rows.push(`<tr data-i="${i}"><td>${fmt(p.t)}</td><td>${p.points[0]}–${p.points[1]}</td>` +
       `<td>${p.games[0]}–${p.games[1]}</td><td>${esc(eventText(p.event, nm))}</td>` +
-      `<td class="muted">${e.manual ? '<span class="badge manual">manual</span>' : `${e.score[0]} (${e.score[1]}) – (${e.score[2]}) ${e.score[3]}`}</td>` +
+      `<td class="muted">${e.manual ? '<span class="badge manual">manual</span>' : `${e.score[0]} (${e.score[1]}) – (${e.score[2]}) ${e.score[3]}`}</td>` + link3d(e) +
       (editMode ? `<td class="actions"><button data-act="edit">Editar</button> <button data-act="delete">Borrar</button> ` +
         `<button data-act="insert" title="Añadir un punto que el OCR no leyó, después de este">+ Después</button></td>` : "") + `</tr>`);
     if (editing && editing.insert && editing.index === i) {

@@ -1,0 +1,7 @@
+.venv/
+runs/
+models/
+*.egg-info/
+viewer/poses.json
+viewer/punto.mp4
+video/

@@ -1,0 +1,32 @@
+# Ejemplo de partido completo. Copia este fichero y cambia las rutas, la zona y los puntos de la mesa.
+# Las coordenadas de ``zone`` van en la imagen de trabajo 1920×1080 (con vídeo 4K, ``scale: 2``).
+video: videos/partido_4k.mp4
+preview_video: videos/partido_1080p.mp4   # vídeo ligero para el visor (opcional)
+zone:
+  scale: 2
+  zone: [600, 300, 1040, 460]              # x, y, ancho, alto: la mesa y 1 m tras cada fondo
+  polygon: [[660, 640], [1020, 720], [1570, 600], [1570, 430], [1250, 350], [660, 470]]  # tablero y aire encima
+  exclude: [[690, 460, 240, 140]]          # marcador de tarjetas
+score:
+  db_match: 1                              # id del partido en data/matches.db (leído por el marcador)
+# Cámara: 4 esquinas de la mesa y los 2 extremos superiores de la red, en píxeles del vídeo original.
+# ``tt3d calib-click`` sirve una página para marcarlos.
+calibration:
+  reference_frame: 3518
+  image_points:
+    - [1317.1, 1285.3]
+    - [2024.4, 1440.5]
+    - [3153, 1198.8]
+    - [2445.7, 1123.4]
+    - [1911.3, 1105.7]
+    - [2785, 1209.9]
+  world_points:
+    - [-0.7625, 0.76, 1.37]
+    - [0.7625, 0.76, 1.37]
+    - [0.7625, 0.76, -1.37]
+    - [-0.7625, 0.76, -1.37]
+    - [-0.915, 0.9125, 0]
+    - [0.915, 0.9125, 0]
+ball_model: models/ballnet.pt
+lift_model: runs/partido/lift_v1.pt
+players: ["Jugador A", "Jugador B"]        # el primero, el de la izquierda en el primer punto

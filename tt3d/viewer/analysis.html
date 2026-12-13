@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Análisis del partido</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Misma consola oscura que el visor 3D. Un bloque por jugador (pequeños múltiplos): el color acompaña al nombre,
+   nunca identifica solo. */
+:root {
+  --bg: #0f1418; --panel: #161d22; --line: #27323a; --fg: #e6ecef; --muted: #8a9aa4; --accent: #4fb3d9;
+  --table: #1f4f8a; --tline: #dfe8ee; --warn: #e0a23c; --bad: #e2483d; --good: #58b77a;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --body: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 .95rem/1.45 var(--body); }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 16px max(16px, env(safe-area-inset-right, 0px)) 32px max(16px, env(safe-area-inset-left, 0px)); display: grid; gap: 18px; }
+h1 { font: 700 2rem var(--display); letter-spacing: .02em; text-transform: uppercase; margin: 0; }
+h2 { font: 700 1.35rem var(--display); letter-spacing: .03em; text-transform: uppercase; margin: 0; display: flex; align-items: center; gap: 8px; }
+h3 { font: 500 .85rem var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+.sub { color: var(--muted); max-width: 80ch; margin: 4px 0 0; }
+.sub strong { color: var(--fg); font-weight: 500; }
+.cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 800px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: grid; gap: 14px; min-width: 0; align-content: start; }
+.dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 8px; }
+.tile { border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; }
+.tile b { display: block; font: 700 1.5rem var(--display); font-variant-numeric: tabular-nums; }
+.tile span { font-size: .78rem; color: var(--muted); }
+.tile small { font: 400 .75rem var(--mono); color: var(--muted); }
+.maps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+svg { display: block; width: 100%; height: auto; }
+.cap { font-size: .78rem; color: var(--muted); margin-top: 4px; }
+.bars { display: grid; gap: 5px; }
+.bar { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr) 2.2rem; align-items: center; gap: 8px; font-size: .85rem; }
+.bar i { display: block; height: 12px; border-radius: 0 4px 4px 0; min-width: 2px; }
+.bar em { font: 400 .82rem var(--mono); font-style: normal; text-align: right; }
+table { border-collapse: collapse; width: 100%; font-size: .85rem; }
+th { text-align: left; font: 500 .78rem var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.m { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scroll { overflow-x: auto; }
+.tag { display: inline-block; font: 500 .75rem var(--body); padding: 1px 7px; border-radius: 10px; border: 1px solid currentColor; white-space: nowrap; }
+.fiable { color: var(--good); } .parcial { color: var(--warn); } .dudoso { color: var(--bad); }
+.flags { color: var(--muted); font-size: .8rem; }
+a { color: var(--accent); }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+button { font: 500 .85rem var(--body); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--accent); color: #06212d; border-color: var(--accent); }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#tip { position: fixed; pointer-events: none; background: #0b0f12; border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; font-size: .8rem; z-index: 5; max-width: 240px; }
+circle.pt { cursor: pointer; }
+circle.pt:hover { stroke: var(--fg); stroke-width: 2; }
+</style>
+<div class="wrap">
+  <header>
+    <h1>Análisis del partido</h1>
+    <p class="sub" id="intro">Cargando…</p>
+  </header>
+  <div class="cols" id="players"></div>
+  <section class="card">
+    <h2>Puntos</h2>
+    <div class="filters" id="filters" role="group" aria-label="Filtrar por fiabilidad"></div>
+    <div class="scroll"><table id="pts"></table></div>
+  </section>
+  <p class="sub">Cómo leerlo. Las posiciones de bote se dibujan <strong>desde quien golpea</strong>: la red abajo, el fondo del
+    campo contrario arriba, su derecha a la derecha. Un golpe entra en los mapas solo si se sabe quién lo dio y su bote
+    es coherente. El desenlace de un punto solo se cuenta si cuadra con el marcador; «fallo sin bote» es una bola que
+    no llega a botar en la mesa (a la red o fuera, sin distinguir). Las velocidades son de la bola justo después del
+    golpe y salen de una sola cámara: sirven para comparar, no como medida exacta.</p>
+</div>
+<div id="tip" hidden></div>
+<script>
+const END = { ganador: 'Golpe ganador', saque_directo: 'Saque directo', fallo_red: 'Fallo a la red', fallo_fuera: 'Fallo fuera',
+  fallo_sin_bote: 'Fallo sin bote', saque_fallado: 'Saque fallado' };
+const FLAG = { final_no_cuadra: 'el final no cuadra con el marcador', saque_no_visto: 'saque no visto', golpe_final_descartado: 'golpe final descartado',
+  red_repetida: 'red repetida', golpes_sin_bote: 'golpes seguidos sin bote', saltos_de_bola: 'saltos de la bola',
+  bote_fuera_y_sigue: 'bote fuera y el punto sigue', mismo_jugador_dos_golpes: 'dos golpes seguidos del mismo jugador',
+  final_desconocido: 'final desconocido', sin_golpes: 'sin golpes', reproyeccion_alta: 'ajuste malo', saque_fuera_de_turno: 'saque fuera de turno' };
+const tip = document.getElementById('tip');
+function showTip(e, html) { tip.innerHTML = html; tip.hidden = false; tip.style.left = Math.min(e.clientX + 12, innerWidth - 250) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; }
+document.addEventListener('pointerover', e => { const t = e.target.closest('[data-tip]'); if (t) showTip(e, t.dataset.tip); else tip.hidden = true; });
+document.addEventListener('pointermove', e => { const t = e.target.closest('[data-tip]'); if (t) showTip(e, t.dataset.tip); });
+const pct = (a, b) => b ? Math.round(100 * a / b) + ' %' : '—';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Medio campo contrario visto desde quien golpea: X = lateral (−0,7625…0,7625), Y = distancia a la red (0…1,37)
+function halfTable(points, color, zones, label) {
+  const W = 152.5, H = 137, pad = 10, k = 100;  // 1 unidad = 1 cm
+  const x = lat => pad + (lat + 0.7625) * k, y = d => pad + (1.37 - d) * k;
+  let s = `<svg viewBox="0 0 ${W + 2 * pad} ${H + 2 * pad + 6}" role="img" aria-label="${esc(label)}: ${points.length} botes">`;
+  s += `<rect x="${pad}" y="${pad}" width="${W}" height="${H}" fill="var(--table)" stroke="var(--tline)" stroke-width="1.5"/>`;
+  s += `<line x1="${pad + W / 2}" y1="${pad}" x2="${pad + W / 2}" y2="${pad + H}" stroke="var(--tline)" stroke-width=".7" opacity=".7"/>`;
+  for (const z of [zones.short, zones.long]) s += `<line x1="${pad}" y1="${y(z)}" x2="${pad + W}" y2="${y(z)}" stroke="var(--tline)" stroke-width=".6" stroke-dasharray="3 3" opacity=".55"/>`;
+  s += `<line x1="${pad - 6}" y1="${pad + H + 3}" x2="${pad + W + 6}" y2="${pad + H + 3}" stroke="var(--muted)" stroke-width="3"/>`;
+  for (const p of points) {
+    const t = `${p.who} · punto ${p.id}, golpe ${p.n}${p.kind ? ' · ' + p.kind : ''}<br>${Math.round(p.depth * 100)} cm de la red${p.speed ? ' · ' + p.speed + ' m/s' : ''}`;
+    s += `<a href="${p.id}/viewer/index.html"><circle class="pt" cx="${x(p.lat).toFixed(1)}" cy="${y(p.depth).toFixed(1)}" r="4.5" fill="${color}" stroke="var(--table)" stroke-width="1.5" data-tip="${esc(t)}"/></a>`;
+  }
+  return s + '</svg>';
+}
+function bars(rows, color) {
+  const max = Math.max(1, ...rows.map(r => r[1]));
+  return '<div class="bars">' + rows.map(r => `<div class="bar" data-tip="${esc(r[0])}: ${r[1]}"><span>${esc(r[0])}</span><i style="width:${100 * r[1] / max}%;background:${color}"></i><em>${r[1]}</em></div>`).join('') + '</div>';
+}
+function playerCard(k, s, A) {
+  const shots = A.points.flatMap(p => p.shots.filter(x => x.who === k && x.usable).map(x => ({ ...x.land, id: p.id, n: x.n, kind: x.kind, speed: x.speed, serve: x.serve, who: s.name })));
+  const serves = shots.filter(x => x.serve), rally = shots.filter(x => !x.serve);
+  const z = o => ['corto', 'medio', 'largo'].map(n => `${n} ${o[n] || 0}`).join(' · ');
+  const ends = Object.entries(s.endings).sort((a, b) => b[1] - a[1]).map(([e, n]) => [END[e] || e, n]);
+  const len = Object.entries(s.by_rally_length).map(([n, v]) => `<div class="tile"><b>${v.won}/${v.n}</b><span>con ${n} golpes</span></div>`).join('');
+  const st = Object.entries(s.strokes).map(([n, v]) => `<tr><td>${n[0].toUpperCase() + n.slice(1)}</td><td class="m">${v.n}</td><td class="m">${v.in_pct == null ? '—' : v.in_pct + ' %'}</td><td class="m">${v.speed_median ?? '—'}</td><td class="m">${v.speed_max ?? '—'}</td></tr>`).join('');
+  return `<section class="card">
+    <h2><span class="dot" style="background:${s.color}"></span>${esc(s.name)}</h2>
+    <div class="tiles">
+      <div class="tile"><b>${s.points_won}/${s.points}</b><span>puntos ganados</span></div>
+      <div class="tile"><b>${pct(s.serve.won, s.serve.n)}</b><span>con su saque</span> <small>${s.serve.won}/${s.serve.n}</small></div>
+      <div class="tile"><b>${pct(s.receive.won, s.receive.n)}</b><span>al resto</span> <small>${s.receive.won}/${s.receive.n}</small></div>
+      <div class="tile"><b>${s.speed_median ?? '—'}</b><span>m/s, golpe mediano</span> <small>máx. ${s.speed_max ?? '—'}</small></div>
+      <div class="tile"><b>${s.clearance_median_cm ?? '—'}</b><span>cm sobre la red</span></div>
+    </div>
+    <div class="maps">
+      <div><h3>Saques (${serves.length})</h3>${halfTable(serves, s.color, A.zones, 'Saques de ' + s.name)}<div class="cap">${z(s.serve_zones)}</div></div>
+      <div><h3>Peloteo (${rally.length})</h3>${halfTable(rally, s.color, A.zones, 'Golpes de ' + s.name)}<div class="cap">${z(s.rally_zones)}</div></div>
+    </div>
+    <div><h3>Cómo acaban los puntos con su último golpe</h3>${ends.length ? bars(ends, s.color) : '<span class="flags">Sin datos fiables</span>'}</div>
+    <div><h3>Puntos ganados según lo largo del peloteo</h3><div class="tiles">${len}</div></div>
+    <div><h3>Derecha y revés (golpes con la pala medida)</h3><div class="scroll"><table><tr><th>Golpe</th><th>Nº</th><th>Dentro</th><th>m/s mediana</th><th>m/s máx.</th></tr>${st}</table></div></div>
+  </section>`;
+}
+(async function () {
+  let A;
+  try { A = await (await fetch('analysis.json', { cache: 'no-store' })).json(); }
+  catch (e) { document.getElementById('intro').textContent = 'No hay analysis.json: ejecuta «tt3d analyze runs/PARTIDO».'; return; }
+  const R = A.reliability, n = A.points.length;
+  document.getElementById('intro').innerHTML = `${n} puntos reconstruidos: <strong>${R.fiable || 0} fiables</strong>, ${R.parcial || 0} parciales y ${R.dudoso || 0} dudosos. ` +
+    `Los mapas y las cifras solo usan lo que cada punto reconstruye bien; pulsa un bote o un punto para verlo en 3D.`;
+  document.getElementById('players').innerHTML = Object.entries(A.players).map(([k, s]) => playerCard(k, s, A)).join('');
+  const name = k => k && A.players[k] ? A.players[k].name.split(' ')[0] : '—';
+  let filter = 'todos';
+  const draw = () => {
+    const rows = A.points.filter(p => filter === 'todos' || p.reliability === filter).map(p => {
+      const s = p.score_after, sc = s && s.length === 4 ? `${s[0]}-${s[3]} (${s[1]}-${s[2]})` : '';
+      const end = p.ending ? `${END[p.ending]} de ${name(p.ending_by)}` : '—';
+      return `<tr><td class="m"><a href="${p.id}/viewer/index.html">Punto ${p.id}</a></td><td class="m">${sc}</td><td>${name(p.server)}${p.server_by === 'regla' ? ' *' : ''}</td>` +
+        `<td>${name(p.winner)}</td><td class="m">${p.rally}</td><td>${end}</td><td><span class="tag ${p.reliability}">${p.reliability}</span></td>` +
+        `<td class="flags">${p.flags.map(f => FLAG[f] || f).join(', ')}</td></tr>`;
+    }).join('');
+    document.getElementById('pts').innerHTML = '<tr><th>Punto</th><th>Marcador</th><th>Saca</th><th>Gana</th><th>Golpes</th><th>Final</th><th>Fiabilidad</th><th>Avisos</th></tr>' + rows;
+    document.getElementById('filters').innerHTML = ['todos', 'fiable', 'parcial', 'dudoso'].map(f =>
+      `<button aria-pressed="${f === filter}" data-f="${f}">${f[0].toUpperCase() + f.slice(1)} (${f === 'todos' ? n : R[f] || 0})</button>`).join('') +
+      '<span class="flags" style="align-self:center">* saque deducido por el turno, no visto</span>';
+  };
+  document.getElementById('filters').onclick = e => { const b = e.target.closest('button'); if (b) { filter = b.dataset.f; draw(); } };
+  draw();
+})();
+</script>
+</html>

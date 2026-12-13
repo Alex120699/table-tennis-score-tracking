@@ -41,6 +41,17 @@ CREATE TABLE IF NOT EXISTS matches (
 );
 """
 
+SCHEMA_3D = """
+CREATE TABLE IF NOT EXISTS analysis3d (
+    match_id     INTEGER PRIMARY KEY,
+    table_points TEXT,                   -- JSON: 6 clics (4 esquinas y 2 postes de la red), px del vídeo del 3D
+    reference_t  REAL,                   -- segundo del fotograma donde se marcó la mesa
+    video_4k     TEXT,                   -- vídeo a máxima resolución usado para el 3D
+    events_hash  TEXT,                   -- marcador con el que se lanzó (para avisar si se corrige después)
+    updated_at   TEXT
+);
+"""
+
 SWAP_OPTIONS = {"auto": None, "yes": True, "no": False}
 
 
@@ -49,6 +60,7 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    conn.executescript(SCHEMA_3D)
     # Migraciones de columnas añadidas después de crear la tabla.
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(matches)")}
     if "first_server" not in columns:  # quién sacó el primer punto: 0 = A, 1 = B, NULL = no se sabe
@@ -137,9 +149,52 @@ def update_options(match_id: int, **fields: Any) -> None:
         conn.execute(f"UPDATE matches SET {sets} WHERE id = ?", (*allowed.values(), match_id))
 
 
+def events_hash(events_json: str) -> str:
+    """Huella del marcador (tiempos y tanteos): cambia si se corrige un punto."""
+    import hashlib
+
+    events = [[round(e["t"], 1), e["score"]] for e in json.loads(events_json or "[]")]
+    return hashlib.sha1(json.dumps(events).encode()).hexdigest()[:16]
+
+
+def get_3d(match_id: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM analysis3d WHERE match_id = ?", (match_id,)).fetchone()
+    if row is None:
+        return None
+    out = dict(row)
+    out["table_points"] = json.loads(out["table_points"]) if out["table_points"] else None
+    return out
+
+
+def tables_3d(exclude_id: int) -> list[dict[str, Any]]:
+    """Mesas ya marcadas en otros partidos (para copiarlas cuando la cámara no se ha movido), la más reciente primero."""
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT a.match_id, a.table_points, a.reference_t, m.player_a, m.player_b, m.match_date, m.created_at
+               FROM analysis3d a JOIN matches m ON m.id = a.match_id
+               WHERE a.table_points IS NOT NULL AND a.match_id != ?
+               ORDER BY COALESCE(m.match_date, m.created_at) DESC""", (exclude_id,)).fetchall()
+    return [{"id": r["match_id"], "names": [r["player_a"], r["player_b"]], "date": r["match_date"] or r["created_at"],
+             "table_points": json.loads(r["table_points"]), "reference_t": r["reference_t"]} for r in rows]
+
+
+def save_3d(match_id: int, **fields: Any) -> None:
+    """Crea o actualiza la configuración del 3D de un partido (solo los campos dados)."""
+    allowed = {k: v for k, v in fields.items() if k in ("table_points", "reference_t", "video_4k", "events_hash")}
+    if "table_points" in allowed and allowed["table_points"] is not None:
+        allowed["table_points"] = json.dumps(allowed["table_points"])
+    with connect() as conn:
+        conn.execute("INSERT OR IGNORE INTO analysis3d (match_id) VALUES (?)", (match_id,))
+        sets = ", ".join(f"{k} = ?" for k in allowed)
+        conn.execute(f"UPDATE analysis3d SET {sets}{', ' if sets else ''}updated_at = ? WHERE match_id = ?",
+                     (*allowed.values(), now(), match_id))
+
+
 def delete_match(match_id: int) -> None:
     with connect() as conn:
         conn.execute("DELETE FROM matches WHERE id = ?", (match_id,))
+        conn.execute("DELETE FROM analysis3d WHERE match_id = ?", (match_id,))
     (THUMBS_DIR / f"{match_id}.jpg").unlink(missing_ok=True)
 
 

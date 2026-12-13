@@ -1,0 +1,63 @@
+# Vídeo de ejemplo: iPhone, 3840×2160, 60 fps, 8,3 s, cámara fija en trípode.
+# Contiene los valores que en el prototipo se fijaron a mano (SPEC §4). Los pasos 2-4 de SPEC §7
+# deben ir eliminando las secciones marcadas como MANUAL.
+
+pose:
+  players:
+    rojo:  {roi: [0.00, 0.05, 0.45, 1.00]}   # jugador cercano (Z > 0)
+    negro: {roi: [0.50, 0.05, 0.80, 0.75]}   # jugador lejano (Z < 0)
+
+calibration:
+  reference_frame: 90
+  # MANUAL: 3 esquinas visibles de la mesa y extremos superiores de la red
+  image_points:
+    - [857, 1321]    # esquina cercana izquierda
+    - [1933, 1415]   # esquina cercana derecha
+    - [2431, 1146]   # esquina lejana derecha
+    - [1328, 1099]   # poste de red izquierdo (arriba)
+    - [2338, 1162]   # poste de red derecho (arriba)
+  world_points:
+    - [-0.7625, 0.76, 1.37]
+    - [0.7625, 0.76, 1.37]
+    - [0.7625, 0.76, -1.37]
+    - [-0.915, 0.9125, 0.0]
+    - [0.915, 0.9125, 0.0]
+  # Para usar exactamente la cámara del prototipo en vez de recalibrar:
+  # camera_file: IMG_4660.cam.json
+
+ball_detect:
+  frames: [270, 470]
+
+# MANUAL: todo lo que sigue (eventos, trayectorias elegidas y observaciones añadidas a mano)
+point:
+  server: negro
+  receiver: rojo
+  events:
+    toss: 284
+    serve: 326
+    bounce1: 335
+    bounce2: 361
+    ret: 378
+    bounce3: 398
+    third: 416
+    end: 466
+  serve:
+    contact_prior: [0.55, 0.9, -1.6]
+    obs: {330: [2353, 1055], 331: [2325, 1073], 332: [2297, 1093], 333: [2272, 1112], 334: [2242, 1135]}
+    bounce1_px: [2216, 1138]
+    bounce2_px: [1482, 1293]
+    over_net_track: {start: 334}
+    over_net_from: 336
+    to_receiver_obs: {362: [1452, 1301], 364: [1396, 1230], 366: [1337, 1211], 367: [1308, 1203]}
+  ret:
+    track: {start: 384}
+  third:
+    track: {start: 419}
+    last_frame: 424
+    min_x_px: 2000
+    extra_obs: {426: [1952, 1050]}
+  after_net:
+    obs: {430: [1680, 1130], 432: [1592, 1102], 434: [1480, 1062], 436: [1380, 1030], 438: [1248, 1010],
+          440: [1140, 998], 442: [1040, 998]}
+  toss:
+    track: {start: 302}

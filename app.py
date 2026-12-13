@@ -29,6 +29,7 @@ import cv2
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
+import analysis3d
 import db
 import score_tracker as st
 import stats
@@ -590,6 +591,106 @@ def match_board(match_id: int):
         return jpeg(st.deskew(image, float(request.args.get("shear", 0))))
     except (KeyError, ValueError, RuntimeError) as exc:
         return jsonify(error=str(exc)), 400
+
+
+# --------------------------------------------------------------------------- análisis 3D
+
+
+@app.get("/api/matches/<int:match_id>/3d")
+def match_3d(match_id: int):
+    match_or_404(match_id)
+    return jsonify(analysis3d.status(match_id))
+
+
+@app.post("/api/matches/<int:match_id>/3d")
+def start_3d(match_id: int):
+    """Lanza (o reanuda) el análisis 3D. Cuerpo opcional: ``table_points`` (6 clics en píxeles del vídeo
+    del 3D), ``reference_t``, ``video_4k`` (ruta local, para no descargarlo) y ``redo`` (pasos a repetir)."""
+    row = match_or_404(match_id)
+    if row["status"] != "done":
+        return jsonify(error="Primero tiene que terminar el análisis del marcador"), 409
+    data = request.json or {}
+    try:
+        analysis3d.start(row, data.get("table_points"), data.get("reference_t"), data.get("video_4k"),
+                         data.get("redo"))
+    except (ValueError, FileNotFoundError) as exc:
+        return jsonify(error=str(exc)), 400
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)), 409
+    return jsonify(analysis3d.status(match_id))
+
+
+@app.get("/api/matches/<int:match_id>/3d/points")
+def points_3d(match_id: int):
+    match_or_404(match_id)
+    return jsonify(analysis3d.points(match_id))
+
+
+@app.get("/api/matches/<int:match_id>/3d/tables")
+def tables_3d(match_id: int):
+    """Mesas marcadas en otros partidos, para copiar la de uno grabado con la cámara en el mismo sitio."""
+    match_or_404(match_id)
+    return jsonify(db.tables_3d(match_id))
+
+
+@app.get("/api/matches/<int:match_id>/3d/frame")
+def frame_3d(match_id: int):
+    """Fotograma para marcar la mesa (a resolución completa: se amplía con la lupa)."""
+    row = match_or_404(match_id)
+    video = analysis3d.frame_video(row)
+    if not Path(video).is_file():
+        abort(404, "No está el vídeo del partido en disco")
+    ok, buf = cv2.imencode(".jpg", st.read_frame(video, float(request.args.get("t", 0))),
+                           [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        abort(500)
+    return app.response_class(buf.tobytes(), mimetype="image/jpeg")
+
+
+@app.post("/api/matches/<int:match_id>/3d/table")
+def table_3d(match_id: int):
+    """Comprueba la mesa marcada (``points``: 6 clics como fracción de la imagen) y, con ``save``, la guarda."""
+    row = match_or_404(match_id)
+    data = request.json or {}
+    try:
+        if data.get("save"):
+            if analysis3d.any_running() == match_id:
+                return jsonify(error="El análisis 3D está en marcha; detenlo antes de cambiar la mesa"), 409
+            return jsonify(analysis3d.save_table(row, data.get("points") or [], data.get("reference_t")))
+        return jsonify(analysis3d.check_table(data.get("points") or []))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)), 500
+
+
+@app.post("/api/matches/<int:match_id>/3d/stop")
+def stop_3d(match_id: int):
+    match_or_404(match_id)
+    analysis3d.stop(match_id)
+    return jsonify(analysis3d.status(match_id))
+
+
+@app.get("/api/matches/<int:match_id>/3d/log")
+def log_3d(match_id: int):
+    """Registros del 3D (el general y el de cada paso), uno detrás de otro."""
+    d = analysis3d.run_dir(match_id)
+    parts = []
+    for path in [d / "pipeline.log", *sorted((d / "logs").glob("*.log"))] if d.is_dir() else []:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            parts.append(f"===== {path.name} =====\n{text[-20000:]}")
+    return app.response_class("\n\n".join(parts) or "Este partido no tiene registro del 3D.",
+                              mimetype="text/plain; charset=utf-8")
+
+
+@app.get("/m/<int:match_id>/3d/<path:name>")
+def files_3d(match_id: int, name: str):
+    """Resultados del 3D tal como los escribe tt3d: ``analisis.html`` y ``<punto>/viewer/…`` (con sus vídeos)."""
+    base = analysis3d.run_dir(match_id) / "points"
+    if not base.is_dir():
+        abort(404)
+    return send_from_directory(base, name, conditional=True)
 
 
 @app.get("/api/matches/<int:match_id>/thumb")

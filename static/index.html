@@ -84,6 +84,29 @@ button:disabled { opacity: .5; cursor: default; }
 .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 .status { color: var(--text-secondary); font-size: 14px; margin-top: 6px; min-height: 1.4em; }
 .status.error { color: var(--danger); }
+.steps3d { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; font-size: 13px; }
+.steps3d span { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; color: var(--text-muted); }
+.steps3d span.done { color: var(--text-secondary); }
+.steps3d span.running { border-color: var(--accent); color: var(--accent); }
+.steps3d span.error { border-color: var(--danger); color: var(--danger); }
+.tabs { display: flex; gap: 4px; margin-top: 14px; border-bottom: 1px solid var(--border); }
+.tabs a { text-decoration: none; color: var(--text-secondary); padding: 8px 14px; border-radius: 6px 6px 0 0;
+  border: 1px solid transparent; border-bottom: none; margin-bottom: -1px; }
+.tabs a.active { color: var(--text-primary); border-color: var(--border); background: var(--bg); font-weight: 600; }
+.frame3d { width: 100%; height: calc(100vh - 190px); min-height: 520px; border: 1px solid var(--border);
+  border-radius: 8px; margin-top: 14px; background: #101216; display: block; }
+a.to3d { text-decoration: none; white-space: nowrap; }
+a.to3d.dudoso { color: var(--text-muted); }
+.mark-stage { position: relative; margin-top: 12px; line-height: 0; user-select: none; touch-action: none; cursor: crosshair; }
+.mark-stage img { width: 100%; height: auto; display: block; border-radius: 6px; }
+.mark-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.mark-stage canvas { position: absolute; top: 8px; left: 8px; width: 200px; height: 200px; border: 2px solid #fff;
+  border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.5); pointer-events: none; image-rendering: pixelated; }
+.mark-stage canvas.right { left: auto; right: 8px; }
+.mark-slots { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; font-size: 13px; }
+.mark-slots span { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; color: var(--text-muted); }
+.mark-slots span.set { color: var(--text-secondary); }
+.mark-slots span.next { border-color: var(--accent); color: var(--accent); }
 .hidden { display: none !important; }
 .muted { color: var(--text-muted); }
 label.inline { display: flex; gap: 6px; align-items: center; color: var(--text-secondary); font-size: 14px; }
@@ -346,10 +369,66 @@ tbody.static tr:hover { background: none; }
       </div>
     </div>
 
+    <nav class="tabs hidden" id="m-tabs" aria-label="Secciones del partido">
+      <a id="m-tab-score" data-tab="score">Marcador</a>
+      <a id="m-tab-analysis" data-tab="analysis">Análisis</a>
+      <a id="m-tab-points" data-tab="points">Puntos 3D</a>
+    </nav>
+    <iframe class="frame3d hidden" id="m-frame-analysis" title="Análisis del partido"></iframe>
+    <iframe class="frame3d hidden" id="m-frame-points" title="Puntos del partido en 3D" allow="fullscreen"></iframe>
+
+    <div id="m-score">
     <section class="card hidden" id="m-running" style="margin-top:14px">
       <div class="row"><b>Analizando…</b><span class="status" id="m-progress-text" style="margin:0"></span>
         <button id="m-stop" style="margin-left:auto">Detener</button></div>
       <div class="progress"><div id="m-progress"></div></div>
+    </section>
+
+    <section class="card hidden" id="m-3d" style="margin-top:14px">
+      <div class="row">
+        <b>Análisis 3D</b><span class="status" id="m-3d-text" style="margin:0"></span>
+        <span style="margin-left:auto" class="row">
+          <a class="btn primary hidden" id="m-3d-open" target="_blank" rel="noopener">Ver análisis</a>
+          <a class="btn hidden" id="m-3d-log" target="_blank" rel="noopener">Registro</a>
+          <button class="hidden" id="m-3d-mark"></button>
+          <button class="hidden" id="m-3d-start"></button>
+          <button class="hidden" id="m-3d-stop">Detener</button>
+        </span>
+      </div>
+      <div class="progress hidden" id="m-3d-bar"><div id="m-3d-progress"></div></div>
+      <div class="steps3d hidden" id="m-3d-steps"></div>
+    </section>
+
+    <section class="card hidden" id="m-mark" style="margin-top:14px">
+      <h2>Marcar la mesa</h2>
+      <div class="muted" style="font-size:14px">
+        Pulsa las <b>4 esquinas del tablero</b> (en cualquier orden) y después <b>lo alto de cada poste de la red</b>.
+        Arrastra un punto para afinarlo; con las flechas se mueve el último que has tocado.
+        Al tener los seis se dibuja la mesa encima para que veas si encaja.
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="inline">Fotograma</label>
+        <input id="mk-range" type="range" min="0" step="1" style="flex:1;min-width:160px">
+        <span class="muted" id="mk-time" style="font-size:13px;min-width:44px"></span>
+        <label class="inline hidden" id="mk-copy-wrap">Copiar la mesa de
+          <select id="mk-copy"><option value="">otro partido…</option></select>
+        </label>
+      </div>
+      <div class="mark-slots" id="mk-slots"></div>
+      <div class="mark-stage" id="mk-stage">
+        <img id="mk-img" alt="Fotograma del partido para marcar la mesa" draggable="false">
+        <svg id="mk-svg" aria-hidden="true"></svg>
+        <canvas id="mk-lens" width="200" height="200" class="hidden"></canvas>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <span class="status" id="mk-status" style="margin:0"></span>
+        <span style="margin-left:auto" class="row">
+          <button id="mk-undo">Deshacer</button>
+          <button id="mk-clear">Borrar todo</button>
+          <button id="mk-cancel">Cancelar</button>
+          <button id="mk-save" class="primary" disabled>Guardar</button>
+        </span>
+      </div>
     </section>
 
     <section class="card" style="margin-top:14px">
@@ -402,7 +481,7 @@ tbody.static tr:hover { background: none; }
         <div class="status error" id="m-edit-error"></div>
         <div class="table-scroll">
           <table>
-            <thead><tr><th>Tiempo</th><th id="m-th-score">Puntos</th><th>Juegos</th><th>Evento</th><th>Leído</th><th class="hidden" id="m-th-actions"></th></tr></thead>
+            <thead><tr><th>Tiempo</th><th id="m-th-score">Puntos</th><th>Juegos</th><th>Evento</th><th>Leído</th><th class="hidden" id="m-th-3d">3D</th><th class="hidden" id="m-th-actions"></th></tr></thead>
             <tbody id="m-events"></tbody>
           </table>
         </div>
@@ -425,6 +504,7 @@ tbody.static tr:hover { background: none; }
           <p class="hint" id="m-ocr-note" style="font-size:13px"></p>
         </div>
       </section>
+    </div>
     </div>
   </div>
 </main>

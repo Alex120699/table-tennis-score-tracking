@@ -1,0 +1,684 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Punto en 3D</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: analysis console — 3D court dominant, source video beside it, timeline with stroke markers underneath. Deliberately single dark look (sports broadcast). */
+:root {
+  --bg: #0f1418;
+  --panel: #161d22;
+  --line: #27323a;
+  --fg: #e6ecef;
+  --muted: #8a9aa4;
+  --red: #e2483d;
+  --black: #b8e04a;
+  --accent: #4fb3d9;
+  --ball: #ffb347;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --body: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--fg); font-family: var(--body); }
+.wrap { padding-block: 16px 24px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); max-width: 1400px; margin: 0 auto; display: grid; gap: 14px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
+h1 { font-family: var(--display); font-weight: 700; font-size: 2rem; letter-spacing: .02em; margin: 0; text-transform: uppercase; text-wrap: balance; }
+.legend { display: flex; gap: 14px; font-size: .85rem; color: var(--muted); flex-wrap: wrap; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 14px; }
+@media (max-width: 900px) { .stage { grid-template-columns: minmax(0, 1fr); } }
+.view3d { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; aspect-ratio: 16 / 10; max-width: 100%; }
+.view3d canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.hud { position: absolute; left: 10px; top: 10px; font-family: var(--mono); font-size: .8rem; background: rgba(15,20,24,.7); padding: 4px 8px; border-radius: 4px; pointer-events: none; }
+.hint { position: absolute; right: 10px; bottom: 8px; font-size: .75rem; color: var(--muted); pointer-events: none; }
+.side { display: grid; gap: 12px; align-content: start; min-width: 0; }
+video { width: 100%; border-radius: 6px; border: 1px solid var(--line); background: #000; display: block; }
+.label { font-family: var(--display); text-transform: uppercase; letter-spacing: .08em; font-size: .85rem; color: var(--muted); margin: 0 0 6px; }
+.btns { display: flex; flex-wrap: wrap; gap: 6px; }
+button { font: 500 .85rem var(--body); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 7px 11px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed="true"] { background: var(--accent); color: #06212d; border-color: var(--accent); }
+.controls { display: grid; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.time { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: .9rem; min-width: 11ch; }
+.track { position: relative; padding-top: 26px; }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.marks { position: absolute; left: 0; right: 0; top: 0; height: 24px; }
+.mark { position: absolute; transform: translateX(-50%); font: 500 .72rem var(--body); padding: 3px 6px; white-space: nowrap; background: var(--bg); }
+.mark::after { content: ""; position: absolute; left: 50%; top: 100%; width: 1px; height: 8px; background: currentColor; }
+.mark.r { color: var(--red); border-color: var(--red); } .mark.b { color: var(--black); border-color: var(--black); } .mark.n { color: var(--accent); border-color: var(--accent); }
+/* Lado a lado: 3D y vídeo en dos columnas iguales a 16:9 (mismo encuadre que la cámara real) y los
+   controles debajo. .side se "disuelve" para que sus bloques pasen a ser celdas de la rejilla. */
+.stage.sbs { grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: start; }
+.stage.sbs .side { display: contents; }
+.stage.sbs .box3d, .stage.sbs .vidbox { grid-column: span 3; }
+.stage.sbs .optbox { grid-column: span 2; }
+.stage.sbs .view3d { aspect-ratio: 16 / 9; }
+.stage.sbs .vidbox video { aspect-ratio: 16 / 9; object-fit: contain; }
+.stage .label3d { display: none; }
+.stage.sbs .label3d { display: block; }
+@media (max-width: 700px) { .stage.sbs { grid-template-columns: minmax(0, 1fr); } .stage.sbs .box3d, .stage.sbs .vidbox, .stage.sbs .optbox { grid-column: 1; } }
+.notes { font-size: .85rem; color: var(--muted); line-height: 1.5; max-width: 75ch; }
+.notes strong { color: var(--fg); font-weight: 500; }
+/* Navegador de puntos (solo cuando el visor está dentro de points/<id>/viewer/ con un points/index.json) */
+.ptnav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-left: auto; }
+.ptnav[hidden] { display: none; }
+.ptnav select { font: 500 .85rem var(--body); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; max-width: 100%; }
+.ptnav select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ptinfo { font-family: var(--mono); font-size: .8rem; color: var(--muted); }
+.ptinfo .bad { color: var(--red); }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Punto en 3D</h1>
+    <div class="legend">
+      <span id="legend-players" style="display:contents"><span><span class="dot" style="background:var(--red)"></span>Jugador del lado izquierdo</span>
+      <span><span class="dot" style="background:var(--black)"></span>Jugador del lado derecho</span></span>
+      <span><span class="dot" style="background:var(--accent)"></span>Estela de la pala</span>
+      <span><span class="dot" style="background:var(--ball)"></span>Bola y botes</span>
+    </div>
+    <nav class="ptnav" id="ptnav" hidden aria-label="Puntos del partido">
+      <button id="ptprev" title="Punto anterior (tecla [)">◀ Punto</button>
+      <select id="ptsel" aria-label="Elegir punto"></select>
+      <button id="ptnext" title="Punto siguiente (tecla ])">Punto ▶</button>
+      <span class="ptinfo" id="ptinfo"></span>
+      <a href="../../analisis.html" style="color:var(--accent);font-size:.85rem">Análisis del partido</a>
+    </nav>
+  </header>
+
+  <div class="stage" id="stage">
+    <div class="box3d">
+      <p class="label label3d">Reconstrucción 3D</p>
+      <div class="view3d" id="view">
+        <div class="hud" id="hud">t = 0,00 s</div>
+        <div class="hint">Arrastra para girar · rueda o pellizco para zoom</div>
+      </div>
+    </div>
+    <div class="side">
+      <div class="vidbox">
+        <p class="label">Vídeo original</p>
+        <video id="vid" src="punto.mp4" playsinline muted preload="auto"></video>
+      </div>
+      <div class="optbox">
+        <p class="label">Disposición</p>
+        <div class="btns" id="layout">
+          <button data-l="console" aria-pressed="true">Consola</button>
+          <button data-l="sbs" aria-pressed="false">Lado a lado</button>
+        </div>
+      </div>
+      <div class="optbox">
+        <p class="label">Cámara</p>
+        <div class="btns" id="views">
+          <button data-v="orig" aria-pressed="true">Como el vídeo</button>
+          <button data-v="side" aria-pressed="false">Lateral</button>
+          <button data-v="top" aria-pressed="false">Cenital</button>
+          <button data-v="red" aria-pressed="false">Tras el izquierdo</button>
+          <button data-v="black" aria-pressed="false">Tras el derecho</button>
+        </div>
+      </div>
+      <div class="optbox">
+        <p class="label">Cuerpo</p>
+        <div class="btns" id="bodymode">
+          <button data-b="holo" aria-pressed="true">Volumen</button>
+          <button data-b="skel" aria-pressed="false">Esqueleto</button>
+        </div>
+      </div>
+      <div class="optbox">
+        <p class="label">Mostrar</p>
+        <div class="btns">
+          <button id="trail" aria-pressed="true">Estelas</button>
+          <button id="sound" aria-pressed="false">Sonido</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="row">
+      <button id="play" style="min-width:90px">▶ Play</button>
+      <button id="back" title="Fotograma anterior">◀ 1</button>
+      <button id="fwd" title="Fotograma siguiente">1 ▶</button>
+      <span class="time" id="tlabel">0,00 / 8,27 s</span>
+      <span class="label" style="margin:0">Velocidad</span>
+      <div class="btns" id="speeds">
+        <button data-s="0.1" aria-pressed="false">0,1×</button>
+        <button data-s="0.25" aria-pressed="true">0,25×</button>
+        <button data-s="0.5" aria-pressed="false">0,5×</button>
+        <button data-s="1" aria-pressed="false">1×</button>
+      </div>
+    </div>
+    <div class="track">
+      <div class="marks" id="marks"></div>
+      <input type="range" id="scrub" min="0" max="8.26" step="0.001" value="0" aria-label="Posición en el punto">
+    </div>
+    <div class="btns" id="jumps"></div>
+  </div>
+
+  <p class="notes"><strong>Cómo se ha hecho:</strong> la cámara se ha calibrado con las esquinas de la mesa y la red, así que mesa, jugadores y bola comparten las mismas medidas reales. La bola se detecta en el vídeo con una red propia; otra red, entrenada con peloteos simulados vistos desde esta misma cámara, reconstruye el punto en 3D y encuentra los golpes, botes y toques de red, y el vuelo final se ajusta con física (gravedad, rozamiento del aire, efecto y botes). Los jugadores: un detector de personas y un modelo de pose de cuerpo entero (RTMW3D) en la tarjeta gráfica; se queda como jugador la persona que pisa la zona de juego de cada lado y se mueve de forma continua (no el público ni el árbitro). Cada articulación se coloca en su rayo de la cámara con la profundidad que da el modelo, apoyando el pie en el suelo. Quién es quién se decide por la ropa a lo largo de todo el partido (en cada punto hay uno a cada lado y no se cambia de lado dentro de un juego), y cada jugador se pinta con el color de su camiseta. La pala: en cada golpe, la dirección en que sale despedida la bola (el salto de su velocidad) da hacia dónde mira la cara que golpea, y la posición de la bola respecto a la línea de hombros dice si es derecha o revés; entre golpes, la orientación se interpola y el mango sigue al antebrazo. Con efecto, la cara real va algo más cerrada o abierta que esa dirección. Roja = cara de derecha y negra = revés (supuesto: el color de cada cara no se mide). En cada golpe la mano y el codo se acercan a la bola a lo largo de su línea de visión (la imagen no cambia), porque la profundidad del brazo es lo menos fiable de la pose. El volumen del cuerpo es decorativo (grosores fijos de un adulto medio) y la postura es la medida; la mano de la pala se dibuja cerrada sobre el mango. Un pie se fija al suelo solo mientras está quieto (apoyo); al desplazarse queda libre para levantarse. Brazos y piernas tienen las longitudes de cada jugador (de su estatura): codos, muñecas, rodillas y tobillos que se ven se colocan en su línea de visión a esa distancia, y las rodillas se doblan hacia delante. Las piernas que no se ven (detrás de la mesa o fuera de la imagen) se reconstruyen apoyadas en el suelo, al alcance de la pierna y con una trayectoria suave; si casi todo el jugador queda fuera de la imagen, no se dibuja. Los jugadores se apoyan en el suelo «efectivo» de la cámara, unos centímetros por debajo del teórico: es el que hace que la mano y la bola coincidan en los golpes y da la estatura real de los jugadores.</p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+<script>
+// Navegador de puntos: points/index.json (lo escribe ``tt3d match3d``) lista los puntos; cada uno tiene su visor
+// en points/<id>/viewer/. Cambiar de punto recarga la página del otro punto.
+(async function () {
+  const m = location.pathname.match(/\/([^/]+)\/viewer\/(?:index\.html)?$/);
+  if (!m) return;
+  let idx;
+  try { idx = await (await fetch('../../index.json', { cache: 'no-store' })).json(); } catch (e) { return; }
+  const P = idx.points || [];
+  const i = P.findIndex(p => String(p.id) === m[1]);
+  if (i < 0) return;
+  const sel = document.getElementById('ptsel');
+  const fmt = p => {
+    const ev = (p.events || '').replace(/b/g, 'B');
+    const px = p.px_median == null ? p.status : p.px_median + ' px';
+    const s = p.score_after;  // tarjeta tras el punto, de izq. a der.: [puntos izq., juegos izq., juegos der., puntos der.]
+    const sc = s && s.length === 4 ? ` · ${s[0]}-${s[3]} (juegos ${s[1]}-${s[2]})` : '';
+    return `Punto ${p.id}${sc} · ${px} · ${ev}`;
+  };
+  sel.innerHTML = P.map((p, k) => `<option value="${k}"${k === i ? ' selected' : ''}>${fmt(p)}</option>`).join('');
+  const go = k => { if (k >= 0 && k < P.length) location.href = `../../${P[k].id}/viewer/index.html`; };
+  sel.onchange = () => go(+sel.value);
+  document.getElementById('ptprev').onclick = () => go(i - 1);
+  document.getElementById('ptnext').onclick = () => go(i + 1);
+  document.getElementById('ptprev').disabled = i === 0;
+  document.getElementById('ptnext').disabled = i === P.length - 1;
+  const p = P[i], bad = p.px_median > 8;
+  document.getElementById('ptinfo').innerHTML =
+    `${i + 1}/${P.length} · error <span class="${bad ? 'bad' : ''}">${p.px_median ?? '—'} px</span>`;
+  document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+    if (e.key === '[') go(i - 1); else if (e.key === ']') go(i + 1);
+  });
+  document.title = `Punto ${p.id} · 3D`;
+  document.getElementById('ptnav').hidden = false;
+})();
+</script>
+<script>
+(async function () {
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const data = await (await fetch('poses.json')).json();
+  const FPS = data.fps, N = data.n, DUR = (N - 1) / FPS;
+  const E = data.events;
+  // formato genérico (peloteo de cualquier longitud): event_list [{f, label, c}] y bounce_list [{f, p}];
+  // si no está, el formato del punto de ejemplo (saque, resto, tercera bola, red)
+  const EVENTS = data.event_list ? data.event_list.map(e => ({ t: e.f / FPS, label: e.label, c: e.c })) : [
+    { t: E.serve / FPS, label: 'Saque', c: 'b' },
+    { t: E.ret / FPS, label: 'Resto', c: 'r' },
+    { t: E.third / FPS, label: 'Tercera bola', c: 'b' },
+    { t: E.net / FPS, label: 'Red', c: 'n' },
+  ];
+  const BOUNCES = data.bounce_list || [E.bounce1, E.bounce2, E.bounce3].map((f, i) => ({ f, p: data.bounces[i] }));
+  // jugadores: con identidad (``player_info``: nombre, color de su camiseta, mano de la pala) o, en escenas
+  // antiguas, por lado de la imagen
+  const INFO = data.player_info || {
+    rojo: { name: 'Jugador del lado izquierdo', color: css('--red'), hand: 'R' },
+    negro: { name: 'Jugador del lado derecho', color: css('--black'), hand: 'R' },
+  };
+  const KEYS = Object.keys(INFO);
+  for (const k of KEYS) if (!data.players[k]) data.players[k] = new Array(N).fill(null);
+  const SIDE_OF = data.player_side || { rojo: 'izq', negro: 'der' };
+  // golpes medidos: derecha o revés y quién (sustituyen a la etiqueta genérica «Golpe»)
+  for (const st of data.strokes || []) {
+    const e = EVENTS.find(e => Math.round(e.t * FPS) === st.f);
+    if (e && INFO[st.who]) e.label = (st.kind === 'derecha' ? 'Derecha' : 'Revés') + ' · ' + String(INFO[st.who].name).split(' ')[0];
+  }
+  const SIDE_Z = data.side_z || { izq: 1, der: -1 };
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  document.getElementById('legend-players').innerHTML = KEYS.map(k =>
+    `<span><span class="dot" style="background:${esc(INFO[k].color)}"></span>${esc(INFO[k].name)}${data.player_side ? ` (${SIDE_OF[k] === 'izq' ? 'izquierda' : 'derecha'})` : ''}</span>`).join('');
+
+  // ---------- scene ----------
+  const host = document.getElementById('view');
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  host.prepend(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(css('--panel'));
+  scene.fog = new THREE.Fog(css('--panel'), 9, 18);
+  const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 50);
+  const setFov = v => { camera.fov = v === 'orig' ? data.camera.vfov : 42; camera.updateProjectionMatrix(); };
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true; controls.target.set(0, 0.8, 0);
+  window.__tt3d = { camera, controls };  // para inspeccionar desde la consola
+
+  scene.add(new THREE.HemisphereLight(0xdfefff, 0x2a1a1c, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+  sun.position.set(3, 6, 4); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5 });
+  scene.add(sun);
+
+  // suelo efectivo de la cámara (``floor_y``, estimado con los golpes): ahí apoyan los pies de los jugadores
+  const FLOOR = data.floor_y || 0;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshStandardMaterial({ color: 0x5a2a36, roughness: 1 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = FLOOR; floor.receiveShadow = true; scene.add(floor);
+  const grid = new THREE.GridHelper(14, 28, 0x6d3a47, 0x6d3a47); grid.position.y = FLOOR + 0.002; grid.material.opacity = .35; grid.material.transparent = true; scene.add(grid);
+
+  // table 2.74 x 1.525, surface 0.76 m
+  const tbl = new THREE.Group();
+  const top = new THREE.Mesh(new THREE.BoxGeometry(1.525, 0.03, 2.74), new THREE.MeshStandardMaterial({ color: 0x2d4fa8, roughness: .6 }));
+  top.position.y = 0.745; top.castShadow = true; top.receiveShadow = true; tbl.add(top);
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const addLine = (w, d, x, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.002, d), lineMat); m.position.set(x, 0.761, z); tbl.add(m); };
+  addLine(0.02, 2.74, -0.7525, 0); addLine(0.02, 2.74, 0.7525, 0); addLine(1.525, 0.02, 0, -1.36); addLine(1.525, 0.02, 0, 1.36); addLine(0.003, 2.74, 0, 0);
+  const net = new THREE.Mesh(new THREE.BoxGeometry(1.83, 0.1525, 0.01), new THREE.MeshStandardMaterial({ color: 0xdddddd, transparent: true, opacity: .55 }));
+  net.position.y = 0.76 + 0.076; tbl.add(net);
+  const legMat = new THREE.MeshStandardMaterial({ color: 0x222830 });
+  for (const [x, z] of [[-.6, -1.1], [.6, -1.1], [-.6, 1.1], [.6, 1.1]]) { const l = new THREE.Mesh(new THREE.BoxGeometry(.05, .73 - FLOOR, .05), legMat); l.position.set(x, (.73 + FLOOR) / 2, z); tbl.add(l); }
+  scene.add(tbl);
+
+  // ---------- skeletons ----------
+  const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,29],[29,31],[27,31],[28,30],[30,32],[28,32],[15,17],[16,18],[15,19],[16,20]];
+  const JOINTS = [11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32];
+  // índices (formato MediaPipe) de la mano de la pala: muñeca, codo, base del índice, base del meñique
+  const HAND = { R: { w: 16, el: 14, idx: 20, pky: 18 }, L: { w: 15, el: 13, idx: 19, pky: 17 } };
+  // ---------- cuerpo con volumen: piel continua con rejilla luminosa sobre los mismos puntos 3D ----------
+  // Brazos, piernas, pies y cuello son tubos continuos (curva suave por las articulaciones, grosor que varía a lo
+  // largo con bíceps, gemelo...) que nacen dentro del tronco; el tronco es una malla que se rehace en cada fotograma
+  // con caderas y hombros; la mano de la pala es un puño cerrado sobre el mango, con el índice y el pulgar sobre
+  // las caras. El volumen es decorativo (grosores de un adulto medio); la postura es la medida.
+  const HOLO_MATS = [];
+  const HOLO_V = `varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+    void main() { vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`;
+  const HOLO_F = `uniform vec3 uColor; uniform float uLen, uRad, uCell, uBloom; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+    void main() {
+      vec2 g = vec2(vUv.x * uRad, vUv.y * uLen / uCell);
+      vec2 d = abs(fract(g - .5) - .5) / max(fwidth(g), vec2(1e-4));
+      float line = 1. - smoothstep(.35, 1.2, min(d.x, d.y));
+      vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+      float fr = pow(1. - abs(dot(n, normalize(vV))), 2.);
+      float dif = .35 + .65 * max(dot(n, normalize(vec3(.25, .6, .75))), 0.);
+      vec3 fill = uColor * (.07 + .2 * dif + .18 * fr) + vec3(.012, .015, .02);
+      gl_FragColor = vec4(uBloom > .5 ? uColor * line * .55 : mix(fill, uColor * .9 + .06, line * .85), 1.);
+    }`;
+  function holoMat(color, rad, len, side) {
+    const m = new THREE.ShaderMaterial({ vertexShader: HOLO_V, fragmentShader: HOLO_F, side: side || THREE.FrontSide,
+      uniforms: { uColor: { value: color }, uLen: { value: len || 1 }, uRad: { value: rad }, uCell: { value: .055 }, uBloom: { value: 0 } } });
+    m.extensions.derivatives = true; m.isHolo = true; HOLO_MATS.push(m); return m;
+  }
+  // color por zona: piernas, tronco y brazos con el tono de la camiseta desplazado
+  function partColor(base, dh) { const c = new THREE.Color(base), h = {}; c.getHSL(h); return new THREE.Color().setHSL((h.h + dh + 1) % 1, Math.max(.7, h.s), .5); }
+  const HUE = { leg: -.09, foot: -.13, torso: 0, arm: .08, head: .03 };
+
+  // tubo deformable: nseg tramos × S muestras, M lados; extremos abiertos (empiezan dentro del tronco o en otra pieza)
+  const S_PER = 7, TM = 14;
+  function makeTube(nseg, mat) {
+    const K = nseg * S_PER + 1, geo = new THREE.BufferGeometry(), nv = K * (TM + 1);
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nv * 2), 2));
+    const ind = [];
+    for (let i = 0; i < K - 1; i++) for (let j = 0; j < TM; j++) { const a = i * (TM + 1) + j, b = a + TM + 1; ind.push(a, a + 1, b, b, a + 1, b + 1); }
+    geo.setIndex(ind);
+    const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.frustumCulled = false;
+    return { m, K, nseg, curve: new THREE.CatmullRomCurve3(Array.from({ length: nseg + 1 }, () => new THREE.Vector3()), false, 'centripetal') };
+  }
+  const _s = [], _t = new THREE.Vector3(), _n = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Vector3(), _ref = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < 200; i++) _s.push(new THREE.Vector3());
+  // pts: puntos de control (nseg + 1); rad: grosor en cada uno; bump: abultamiento de cada tramo (músculo)
+  function updateTube(tb, pts, rad, bump) {
+    tb.curve.points.forEach((p, i) => p.copy(pts[i]));
+    const K = tb.K, pos = tb.m.geometry.attributes.position.array, nor = tb.m.geometry.attributes.normal.array, uv = tb.m.geometry.attributes.uv.array;
+    for (let i = 0; i < K; i++) tb.curve.getPoint(i / (K - 1), _s[i]);
+    let L = 0; const acc = [0];
+    for (let i = 1; i < K; i++) { L += _s[i].distanceTo(_s[i - 1]); acc.push(L); }
+    // marco por transporte paralelo (la rejilla no gira sola a lo largo del tubo)
+    _t.subVectors(_s[1], _s[0]).normalize();
+    _n.crossVectors(_t, Math.abs(_t.y) > .9 ? tmp.set(1, 0, 0) : _ref).normalize();
+    for (let i = 0; i < K; i++) {
+      const tn = i < K - 1 ? _q.subVectors(_s[i + 1], _s[i]).normalize() : _q.subVectors(_s[i], _s[i - 1]).normalize();
+      _n.addScaledVector(tn, -_n.dot(tn)).normalize(); _b.crossVectors(tn, _n);
+      const seg = Math.min(tb.nseg - 1, Math.floor(i / S_PER)), u = i / S_PER - seg;
+      const r = (rad[seg] * (1 - u) + rad[seg + 1] * u) * (1 + bump[seg] * Math.sin(Math.PI * Math.pow(u, .8)));
+      for (let j = 0; j <= TM; j++) {
+        const a = j / TM * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a), o = (i * (TM + 1) + j) * 3;
+        const nx = c * _n.x + sn * _b.x, ny = c * _n.y + sn * _b.y, nz = c * _n.z + sn * _b.z;
+        pos[o] = _s[i].x + r * nx; pos[o + 1] = _s[i].y + r * ny; pos[o + 2] = _s[i].z + r * nz;
+        nor[o] = nx; nor[o + 1] = ny; nor[o + 2] = nz;
+        uv[(i * (TM + 1) + j) * 2] = j / TM; uv[(i * (TM + 1) + j) * 2 + 1] = acc[i] / L;
+      }
+    }
+    const g = tb.m.geometry; g.attributes.position.needsUpdate = g.attributes.normal.needsUpdate = g.attributes.uv.needsUpdate = true;
+    tb.m.material.uniforms.uLen.value = L;
+  }
+  // anillos del tronco: [s (0 = caderas, 1 = hombros), factor de anchura, factor de fondo]
+  const RINGS = [[-.14,.18,.3],[-.08,.6,.72],[0,1,1],[.35,.84,.88],[.68,1,1.06],[.9,1.03,.96],[1.02,.66,.74],[1.08,.3,.48]];
+  const RM = 24;
+  function makeHolo(base) {
+    const g = new THREE.Group(), cols = {};
+    for (const k in HUE) cols[k] = partColor(base, HUE[k]);
+    const tube = (n, part) => { const t = makeTube(n, holoMat(cols[part], 10)); g.add(t.m); return t; };
+    const h = {
+      g, armL: tube(4, 'arm'), armR: tube(4, 'arm'), legL: tube(3, 'leg'), legR: tube(3, 'leg'),
+      footL: tube(2, 'foot'), footR: tube(2, 'foot'), neck: tube(1, 'torso'),
+    };
+    const sph = new THREE.SphereGeometry(1, 16, 12);
+    const ball = (r, part, rad) => { const m = new THREE.Mesh(sph, holoMat(cols[part], rad || 8, Math.PI * r)); m.scale.setScalar(r); m.castShadow = true; return m; };
+    h.head = ball(1, 'head', 10); h.head.material.uniforms.uLen.value = Math.PI * .11; h.head.scale.set(.088, .115, .1); g.add(h.head);
+    h.fistL = ball(.042, 'arm'); h.fistR = ball(.042, 'arm'); g.add(h.fistL, h.fistR);
+    h.ankL = ball(.04, 'foot'); h.ankR = ball(.04, 'foot'); g.add(h.ankL, h.ankR);
+    // puño sobre el mango de la pala (en el sistema de la pala: Y = normal de la cara de derecha, Z = mango → hoja)
+    h.grip = new THREE.Group();
+    const fist = ball(1, 'arm'); fist.material.uniforms.uLen.value = Math.PI * .045; fist.scale.set(.045, .04, .052); fist.position.set(0, 0, -.118); h.grip.add(fist);
+    const cyl = new THREE.CylinderGeometry(1, 1, 1, 10);
+    const finger = (x, y, z, len, rot) => { const m = new THREE.Mesh(cyl, holoMat(cols.arm, 6, len)); m.scale.set(.009, len, .009); m.position.set(x, y, z); m.rotation.set(Math.PI / 2, 0, rot); m.castShadow = true; h.grip.add(m); };
+    finger(.012, -.011, -.058, .065, .55);   // índice estirado sobre la cara de revés, a lo largo del borde de la hoja
+    finger(-.006, .011, -.07, .045, -.25);   // pulgar sobre la cara de derecha, junto al mango
+    // tronco: malla deformable
+    const tg = new THREE.BufferGeometry(), nv = RINGS.length * (RM + 1);
+    tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    const uv = new Float32Array(nv * 2), ind = [];
+    RINGS.forEach(([sr], r) => { for (let j = 0; j <= RM; j++) { uv[(r * (RM + 1) + j) * 2] = j / RM; uv[(r * (RM + 1) + j) * 2 + 1] = (sr + .14) / 1.22; } });
+    for (let r = 0; r < RINGS.length - 1; r++) for (let j = 0; j < RM; j++) { const a = r * (RM + 1) + j, b = a + RM + 1; ind.push(a, b, a + 1, b, b + 1, a + 1); }
+    tg.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); tg.setIndex(ind);
+    h.torso = new THREE.Mesh(tg, holoMat(cols.torso, 16, 1, THREE.DoubleSide)); h.torso.castShadow = true; h.torso.frustumCulled = false; g.add(h.torso);
+    scene.add(g);
+    return h;
+  }
+  const handMid = (f, L) => { const w = pt(f, L ? 15 : 16), m = pt(f, L ? 17 : 18).add(pt(f, L ? 19 : 20)).multiplyScalar(.5); return w.add(m.sub(w).multiplyScalar(1.1)); };
+  const tU = new THREE.Vector3(), tR = new THREE.Vector3(), tF = new THREE.Vector3(), tC = new THREE.Vector3(), tR2 = new THREE.Vector3();
+  const ARM_R = [.05, .055, .041, .029, .036], ARM_B = [0, .14, .16, 0];
+  const LEG_R = [.085, .088, .052, .036], LEG_B = [.04, .1, .22];
+  // grip: posición del puño de la mano de la pala (o null); paddleHand: 'L' | 'R'
+  function poseHolo(h, f, grip, paddleHand) {
+    const l11 = pt(f, 11), r12 = pt(f, 12), l23 = pt(f, 23), r24 = pt(f, 24);
+    const sh = l11.clone().add(r12).multiplyScalar(.5), hip = l23.clone().add(r24).multiplyScalar(.5);
+    tU.subVectors(sh, hip); const L = tU.length(); tU.normalize();
+    for (const side of ['L', 'R']) {
+      const S = side === 'L' ? [11, 13, 15, 23, 25, 27, 29, 31] : [12, 14, 16, 24, 26, 28, 30, 32];
+      const shp = pt(f, S[0]), hp = pt(f, S[3]);
+      // brazo: nace dentro del tronco (hacia el cuello y algo abajo) y acaba en el puño
+      const inner = shp.clone().lerp(sh, .45).addScaledVector(tU, -.04);
+      const end = grip && side === paddleHand ? grip : handMid(f, side === 'L');
+      updateTube(h['arm' + side], [inner, shp, pt(f, S[1]), pt(f, S[2]), end], ARM_R, ARM_B);
+      h['fist' + side].position.copy(end); h['fist' + side].visible = !(grip && side === paddleHand);
+      // pierna: nace dentro de la pelvis
+      const hin = hp.clone().lerp(hip, .35).addScaledVector(tU, .07);
+      updateTube(h['leg' + side], [hin, hp, pt(f, S[4]), pt(f, S[5])], LEG_R, LEG_B);
+      h['ank' + side].position.copy(pt(f, S[5]));
+      updateTube(h['foot' + side], [pt(f, S[5]), pt(f, S[6]), pt(f, S[7])], [.039, .041, .032], [0, .1]);
+    }
+    const ears = pt(f, 7).add(pt(f, 8)).multiplyScalar(.5);
+    h.head.position.copy(ears).add(tmp.set(0, .02, 0));
+    updateTube(h.neck, [sh.clone().addScaledVector(tU, -.05), ears.clone().add(tmp.set(0, -.06, 0))], [.055, .045], [0]);
+    // tronco
+    const shR = r12.clone().sub(l11), hipR = r24.clone().sub(l23);
+    const shW = shR.length() / 2, hipW = hipR.length() / 2; shR.normalize(); hipR.normalize();
+    const pos = h.torso.geometry.attributes.position.array;
+    RINGS.forEach(([sr, wf, df], r) => {
+      const c = Math.min(1, Math.max(0, sr));
+      tC.copy(hip).addScaledVector(tU, sr * L);
+      tR.copy(hipR).multiplyScalar(1 - c).addScaledVector(shR, c); tR.addScaledVector(tU, -tR.dot(tU)).normalize();
+      tF.crossVectors(tU, tR);
+      const W = ((hipW + .075) * (1 - c) + (shW + .035) * c) * wf, D = (.1 + .012 * c) * df;
+      for (let j = 0; j <= RM; j++) {
+        const a = j / RM * Math.PI * 2, o = (r * (RM + 1) + j) * 3;
+        tR2.copy(tC).addScaledVector(tR, Math.cos(a) * W).addScaledVector(tF, Math.sin(a) * D);
+        pos[o] = tR2.x; pos[o + 1] = tR2.y; pos[o + 2] = tR2.z;
+      }
+    });
+    h.torso.geometry.attributes.position.needsUpdate = true; h.torso.geometry.computeVertexNormals();
+    h.torso.material.uniforms.uLen.value = L * 1.22;
+  }
+
+  function makePlayer(color, hand) {
+    const g = new THREE.Group(), skel = new THREE.Group(); g.add(skel);
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: .5 });
+    const cyl = new THREE.CylinderGeometry(1, 1, 1, 10);
+    const bones = BONES.map(([a, b]) => { const m = new THREE.Mesh(cyl, mat); m.castShadow = true; skel.add(m); return { a, b, m, r: (a >= 23 && b >= 23 && b <= 28) ? .055 : (a === 11 && b === 12) || (a === 23 && b === 24) ? .05 : .04 }; });
+    const sph = new THREE.SphereGeometry(1, 14, 10);
+    const joints = JOINTS.map(i => { const m = new THREE.Mesh(sph, mat); m.scale.setScalar(.045); m.castShadow = true; skel.add(m); return { i, m }; });
+    const head = new THREE.Mesh(sph, mat); head.scale.set(.1, .12, .11); head.castShadow = true; skel.add(head);
+    // pala: cara de derecha (roja, hacia +normal), cara de revés (negra) y mango; en su sistema local
+    // Y = normal de la cara de derecha, Z = a lo largo del mango (hacia la hoja)
+    const paddle = new THREE.Group();
+    const face = (col, y) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(.075, .075, .006, 24), new THREE.MeshStandardMaterial({ color: col, roughness: .7 })); m.position.y = y; m.castShadow = true; paddle.add(m); };
+    face(0xc8302a, .004); face(0x151515, -.004);
+    const handleM = new THREE.Mesh(new THREE.BoxGeometry(.028, .022, .1), new THREE.MeshStandardMaterial({ color: 0xc9a46a, roughness: .8 }));
+    handleM.position.z = -.12; paddle.add(handleM);
+    g.add(paddle);
+    scene.add(g);
+    const holo = makeHolo(color); paddle.add(holo.grip);
+    return { g, skel, holo, bones, joints, head, paddle, trail: [], H: HAND[hand] || HAND.R, hand: hand === 'L' ? 'L' : 'R' };
+  }
+  const P = Object.fromEntries(KEYS.map(k => [k, makePlayer(INFO[k].color, INFO[k].hand)]));
+
+  // ball, its trail and bounce marks
+  const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(0.028, 18, 12), new THREE.MeshStandardMaterial({ color: css('--ball'), emissive: css('--ball'), emissiveIntensity: .45 }));
+  ballMesh.castShadow = true; scene.add(ballMesh);
+  const ballShadow = new THREE.Mesh(new THREE.CircleGeometry(0.03, 16), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .35 }));
+  ballShadow.rotation.x = -Math.PI / 2; scene.add(ballShadow);
+  const bTrailGeo = new THREE.BufferGeometry(); bTrailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(400 * 3), 3));
+  const bTrail = new THREE.Line(bTrailGeo, new THREE.LineBasicMaterial({ color: css('--ball'), transparent: true, opacity: .8 })); scene.add(bTrail);
+  const bounceMarks = BOUNCES.map(b => { const m = new THREE.Mesh(new THREE.RingGeometry(0.03, 0.05, 24), new THREE.MeshBasicMaterial({ color: css('--ball'), side: THREE.DoubleSide })); m.rotation.x = -Math.PI / 2; m.position.set(b.p[0], 0.762, b.p[2]); scene.add(m); return m; });
+  const ballAt = t => { const x = t * FPS, i = Math.floor(x), k = x - i, a = data.ball[i], b = data.ball[i + 1]; if (!a) return null; const q = b ? a.map((v, j) => v + (b[j] - v) * k) : a; return new THREE.Vector3(q[0] / 1000, q[1] / 1000, q[2] / 1000); };
+  function updateBall(t) {
+    const p = ballAt(t); ballMesh.visible = ballShadow.visible = !!p;
+    if (p) { ballMesh.position.copy(p); const onTable = Math.abs(p.x) < .7625 && Math.abs(p.z) < 1.37; ballShadow.position.set(p.x, onTable ? .762 : FLOOR + .003, p.z); }
+    const pos = bTrailGeo.attributes.position.array; let n = 0;
+    for (let s = Math.max(0, t - 0.5); s <= t && n < 400; s += 1 / FPS / 2) { const q = ballAt(s); if (!q) continue; pos[n * 3] = q.x; pos[n * 3 + 1] = q.y; pos[n * 3 + 2] = q.z; n++; }
+    bTrailGeo.setDrawRange(0, n); bTrailGeo.attributes.position.needsUpdate = true; bTrail.visible = showTrail;
+    BOUNCES.forEach((b, i) => bounceMarks[i].visible = t * FPS >= b.f);
+  }
+  const up = new THREE.Vector3(0, 1, 0), tmp = new THREE.Vector3(), va = new THREE.Vector3(), vb = new THREE.Vector3();
+  const pt = (f, i) => new THREE.Vector3(f[i * 3] / 1000, f[i * 3 + 1] / 1000, f[i * 3 + 2] / 1000);
+
+  function frameAt(arr, t) {
+    const x = t * FPS, i = Math.floor(x), k = x - i;
+    const a = arr[Math.max(0, Math.min(N - 1, i))], b = arr[Math.max(0, Math.min(N - 1, i + 1))];
+    if (!a) return null; if (!b || k === 0) return a;
+    return a.map((v, j) => v + (b[j] - v) * k);
+  }
+
+  const PADDLES = data.paddles || null;
+  const mBasis = new THREE.Matrix4(), vx = new THREE.Vector3(), vy = new THREE.Vector3(), vz = new THREE.Vector3();
+  function placePaddle(p, q) {  // q: [centro, normal, mango] en mm (y ×1000)
+    vy.set(q[3], q[4], q[5]).normalize(); vz.set(q[6], q[7], q[8]).normalize(); vx.crossVectors(vy, vz).normalize();
+    vz.crossVectors(vx, vy).normalize();
+    mBasis.makeBasis(vx, vy, vz); p.paddle.quaternion.setFromRotationMatrix(mBasis);
+    p.paddle.position.set(q[0] / 1000, q[1] / 1000, q[2] / 1000);
+  }
+  let bodyMode = 'holo';
+  const gripW = new THREE.Vector3();
+  function pose(p, f, q) {
+    const holo = bodyMode === 'holo';
+    p.g.visible = !!f; p.holo.g.visible = !!f && holo; p.skel.visible = !holo; p.holo.grip.visible = holo;
+    if (!f) return;
+    // pala: medida (q) o, sin datos, más allá de la muñeca en la dirección del antebrazo
+    if (q) placePaddle(p, q);
+    else {
+      const H = p.H, w = pt(f, H.w), el = pt(f, H.el), idx = pt(f, H.idx), pky = pt(f, H.pky);
+      const hand = idx.add(pky).multiplyScalar(.5);
+      const dir = hand.clone().sub(el).normalize();
+      p.paddle.position.copy(w).addScaledVector(dir, .17);
+      const nrm = new THREE.Vector3().subVectors(pt(f, H.idx), pt(f, H.pky)).cross(dir).normalize();
+      if (nrm.lengthSq() > 0) p.paddle.quaternion.setFromUnitVectors(up, nrm);
+      tmp.set(0, 0, 1).applyQuaternion(p.paddle.quaternion);
+      if (tmp.dot(dir) < 0) p.paddle.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(up, Math.PI));
+    }
+    if (holo) {
+      gripW.set(0, 0, -.118).applyQuaternion(p.paddle.quaternion).add(p.paddle.position);
+      poseHolo(p.holo, f, gripW, p.hand);
+      return;
+    }
+    for (const bn of p.bones) {
+      va.copy(pt(f, bn.a)); vb.copy(pt(f, bn.b));
+      tmp.subVectors(vb, va); const len = tmp.length();
+      bn.m.position.copy(va).addScaledVector(tmp, .5);
+      bn.m.scale.set(bn.r, len, bn.r);
+      bn.m.quaternion.setFromUnitVectors(up, tmp.normalize());
+    }
+    for (const j of p.joints) j.m.position.copy(pt(f, j.i));
+    const ears = pt(f, 7).add(pt(f, 8)).multiplyScalar(.5);
+    p.head.position.copy(ears).add(new THREE.Vector3(0, .02, 0));
+  }
+
+  // trails: last 0.6 s of the bat hand
+  const TRAIL_S = 0.6;
+  const trailObjs = {};
+  for (const k of KEYS) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(200 * 3), 3));
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: css('--accent') }));
+    scene.add(line); trailObjs[k] = line;
+  }
+  function updateTrail(k, t) {
+    const line = trailObjs[k]; line.visible = showTrail;
+    if (!showTrail) return;
+    const pos = line.geometry.attributes.position.array; let n = 0;
+    for (let s = Math.max(0, t - TRAIL_S); s <= t && n < 200; s += 1 / FPS) {
+      const f = frameAt(data.players[k], s); if (!f) continue;
+      const q = PADDLES && PADDLES[k] ? frameAt(PADDLES[k], s) : null;
+      if (q) { pos[n * 3] = q[0] / 1000; pos[n * 3 + 1] = q[1] / 1000; pos[n * 3 + 2] = q[2] / 1000; n++; continue; }
+      const H = P[k].H, w = pt(f, H.w), el = pt(f, H.el), h = pt(f, H.idx).add(pt(f, H.pky)).multiplyScalar(.5);
+      w.addScaledVector(h.sub(el).normalize(), .17);
+      pos[n * 3] = w.x; pos[n * 3 + 1] = w.y; pos[n * 3 + 2] = w.z; n++;
+    }
+    line.geometry.setDrawRange(0, n); line.geometry.attributes.position.needsUpdate = true;
+  }
+
+  // ---------- camera presets ----------
+  const VIEWS = {
+    orig:  { p: data.camera.pos, t: data.camera.target },
+    side:  { p: [5.2, 1.5, 0], t: [0, 0.8, 0] },
+    top:   { p: [0.01, 7.5, 0.01], t: [0, 0, 0] },
+  };
+  // detrás de cada jugador, en el extremo donde juega en este punto
+  KEYS.forEach((k, i) => { const z = SIDE_Z[SIDE_OF[k]] || (i ? -1 : 1); VIEWS['p' + i] = { p: [0, 1.7, 4.4 * z], t: [0, 0.9, -z] }; });
+  document.querySelectorAll('#views button[data-v="red"], #views button[data-v="black"]').forEach((b, i) => {
+    if (i >= KEYS.length) { b.hidden = true; return; }
+    b.dataset.v = 'p' + i;
+    b.textContent = data.player_info ? 'Tras ' + INFO[KEYS[i]].name : (i ? 'Tras el derecho' : 'Tras el izquierdo');
+  });
+  function setView(v) {
+    const c = VIEWS[v]; setFov(v); camera.position.set(...c.p); controls.target.set(...c.t); controls.update();
+    document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
+  }
+  document.getElementById('views').onclick = e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); };
+  setView('orig');
+
+  // brillo solo en las líneas de los cuerpos: una pasada con todo lo demás en negro → bloom → se suma a la imagen
+  const bloomComposer = new THREE.EffectComposer(renderer); bloomComposer.renderToScreen = false;
+  bloomComposer.addPass(new THREE.RenderPass(scene, camera));
+  bloomComposer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(256, 256), .45, .3, 0));
+  const finalComposer = new THREE.EffectComposer(renderer);
+  finalComposer.addPass(new THREE.RenderPass(scene, camera));
+  const mixPass = new THREE.ShaderPass(new THREE.ShaderMaterial({
+    uniforms: { baseTexture: { value: null }, bloomTexture: { value: bloomComposer.renderTarget2.texture } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+    fragmentShader: 'uniform sampler2D baseTexture, bloomTexture; varying vec2 vUv; void main() { gl_FragColor = texture2D(baseTexture, vUv) + vec4(texture2D(bloomTexture, vUv).rgb, 0.); }',
+  }), 'baseTexture');
+  mixPass.needsSwap = true; finalComposer.addPass(mixPass);
+  const BLACK = new THREE.MeshBasicMaterial({ color: 0 }), saved = new Map();
+  function render() {
+    if (bodyMode !== 'holo') { renderer.render(scene, camera); return; }
+    const bg = scene.background, fog = scene.fog;
+    scene.traverse(o => { if ((o.isMesh || o.isLine) && o.visible && !o.material.isHolo) { saved.set(o, o.isLine ? null : o.material); if (o.isLine) o.visible = false; else o.material = BLACK; } });
+    HOLO_MATS.forEach(m => m.uniforms.uBloom.value = 1);
+    scene.background = new THREE.Color(0); scene.fog = null; renderer.shadowMap.autoUpdate = false;
+    bloomComposer.render();
+    saved.forEach((m, o) => { if (m) o.material = m; else o.visible = true; }); saved.clear();
+    HOLO_MATS.forEach(m => m.uniforms.uBloom.value = 0);
+    scene.background = bg; scene.fog = fog; renderer.shadowMap.autoUpdate = true;
+    finalComposer.render();
+  }
+  function setBody(b) {
+    bodyMode = b;
+    document.querySelectorAll('#bodymode button').forEach(x => x.setAttribute('aria-pressed', x.dataset.b === b));
+    try { localStorage.setItem('tt3d-body', b); } catch (e) {}
+  }
+  document.getElementById('bodymode').onclick = e => { const b = e.target.closest('button'); if (b) setBody(b.dataset.b); };
+  try { const b = localStorage.getItem('tt3d-body'); if (b === 'skel') setBody('skel'); } catch (e) {}
+
+  function resize() {
+    const r = host.getBoundingClientRect();
+    renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix();
+    bloomComposer.setSize(r.width, r.height); finalComposer.setSize(r.width, r.height);
+  }
+  new ResizeObserver(resize).observe(host); resize();
+
+  // ---------- disposición: consola / lado a lado ----------
+  const stage = document.getElementById('stage');
+  function setLayout(l) {
+    stage.classList.toggle('sbs', l === 'sbs');
+    document.querySelectorAll('#layout button').forEach(b => b.setAttribute('aria-pressed', b.dataset.l === l));
+    if (l === 'sbs') setView('orig');  // mismo encuadre que el vídeo para comparar
+    try { localStorage.setItem('tt3d-layout', l); } catch (e) {}
+  }
+  document.getElementById('layout').onclick = e => { const b = e.target.closest('button'); if (b) setLayout(b.dataset.l); };
+  let savedLayout = null;
+  try { savedLayout = localStorage.getItem('tt3d-layout'); } catch (e) {}
+  if (savedLayout === 'sbs') setLayout('sbs');
+
+  // ---------- playback ----------
+  const vid = document.getElementById('vid');
+  const scrub = document.getElementById('scrub'); scrub.max = DUR.toFixed(3);
+  const playBtn = document.getElementById('play'), tlabel = document.getElementById('tlabel'), hud = document.getElementById('hud');
+  let t = 0, playing = false, speed = 0.25, showTrail = true, last = performance.now();
+  const fmt = x => x.toFixed(2).replace('.', ',');
+
+  function seek(x) { t = Math.max(0, Math.min(DUR, x)); if (Math.abs(vid.currentTime - t) > 0.02) { try { vid.currentTime = t; } catch (e) {} } }
+  function setPlaying(p) {
+    playing = p; playBtn.textContent = p ? '❚❚ Pausa' : '▶ Play';
+    if (p) { if (t >= DUR - 0.01) seek(0); try { vid.playbackRate = speed; } catch (e) {} vid.currentTime = t; vid.play().catch(() => {}); }
+    else vid.pause();
+  }
+  playBtn.onclick = () => setPlaying(!playing);
+  document.getElementById('back').onclick = () => { setPlaying(false); seek(Math.round(t * FPS - 1) / FPS); };
+  document.getElementById('fwd').onclick = () => { setPlaying(false); seek(Math.round(t * FPS + 1) / FPS); };
+  scrub.oninput = () => { setPlaying(false); seek(+scrub.value); };
+  document.getElementById('speeds').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return; speed = +b.dataset.s;
+    try { vid.playbackRate = speed; } catch (e) {}
+    document.querySelectorAll('#speeds button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  };
+  const trailBtn = document.getElementById('trail');
+  trailBtn.onclick = () => { showTrail = !showTrail; trailBtn.setAttribute('aria-pressed', showTrail); };
+  const soundBtn = document.getElementById('sound');
+  soundBtn.onclick = () => { vid.muted = !vid.muted; soundBtn.setAttribute('aria-pressed', !vid.muted); };
+
+  const marks = document.getElementById('marks'), jumps = document.getElementById('jumps');
+  for (const ev of EVENTS) {
+    const m = document.createElement('span'); m.className = 'mark ' + ev.c; m.textContent = ev.label;
+    m.style.left = (ev.t / DUR * 100) + '%'; marks.appendChild(m);
+    const b = document.createElement('button'); b.textContent = 'Ir a ' + (ev.label.includes('·') ? ev.label : ev.label.toLowerCase()) + ' (' + fmt(ev.t) + ' s)';
+    b.onclick = () => { setPlaying(false); seek(ev.t - 0.35); }; jumps.appendChild(b);
+  }
+  // avoid overlapping labels for close events
+  requestAnimationFrame(() => { const ms = [...marks.children]; for (let i = 1; i < ms.length; i++) { const a = ms[i - 1].getBoundingClientRect(), b = ms[i].getBoundingClientRect(); if (b.left < a.right + 4) ms[i].style.transform = `translateX(calc(-50% + ${a.right + 4 - b.left}px))`; } });
+
+  function loop(now) {
+    const dt = Math.min(0.1, (now - last) / 1000); last = now;
+    if (playing) {
+      // follow the video clock when it is really playing at the right rate; otherwise run our own clock
+      if (!vid.paused && Math.abs(vid.playbackRate - speed) < 1e-3 && vid.readyState >= 2) t = vid.currentTime;
+      else t += dt * speed;
+      if (t >= DUR) { t = DUR; setPlaying(false); }
+    }
+    for (const k of KEYS) { pose(P[k], frameAt(data.players[k], t), PADDLES && PADDLES[k] ? frameAt(PADDLES[k], t) : null); updateTrail(k, t); }
+    updateBall(t);
+    scrub.value = t; tlabel.textContent = fmt(t) + ' / ' + fmt(DUR) + ' s';
+    const ev = EVENTS.filter(e => Math.abs(e.t - t) < 0.12)[0];
+    hud.textContent = 't = ' + fmt(t) + ' s · fotograma ' + Math.round(t * FPS) + (ev ? ' · ' + ev.label : '');
+    controls.update(); render();
+    requestAnimationFrame(loop);
+  }
+  vid.addEventListener('loadeddata', () => { vid.currentTime = 0; });
+  requestAnimationFrame(loop);
+})();
+</script>

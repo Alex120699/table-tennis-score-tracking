@@ -1,98 +1,85 @@
-# Table Tennis Score Tracking
+# Table Tennis Match Analysis
 
-Extrae la evolución del marcador de un partido de tenis de mesa a partir de un vídeo (local o de YouTube), leyendo con OCR el marcador físico de la mesa.
+Turns an ordinary video of a table tennis match (one fixed camera) into its score history, match statistics and a **3D reconstruction of every rally**: ball trajectory, bounces, strokes and both players' bodies.
 
-El marcador tiene cuatro números, de izquierda a derecha: **puntos J1, juegos J1, juegos J2 y puntos J2**. Puede ser de tarjetas abatibles o digital. La herramienta:
+![A rally reconstructed in 3D from a single video](docs/rally-3d.gif)
 
-1. Recorta la zona del marcador que marcas en un fotograma.
-2. Sigue el marcador si la cámara se mueve y lo endereza si está inclinado.
-3. Lee los cuatro números como una sola línea con [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR).
-4. Filtra las lecturas inestables o imposibles y guarda solo los cambios de marcador.
-5. Reconstruye el partido: puntos y juegos de cada jugador, cambios de lado y estadísticas.
+*A real rally from one of my league matches, reconstructed from a single camera.*
 
-## Funcionalidades
+## What it does
 
-- **Interfaz web local** (`app.py`):
-  - Historial de todos los partidos analizados con su resultado.
-  - Nuevo análisis: pegar un enlace de YouTube o una ruta local, marcar el marcador en un fotograma y analizar en segundo plano.
-  - Ficha de partido: evolución del marcador, resultado de cada juego, tabla de puntos, corrección manual de lecturas y exportación a CSV.
-  - Estadísticas por partido y por jugador: saque y resto, rachas, remontadas, bolas de juego, juegos a 10-10 y tiempo entre puntos.
-- **Línea de comandos** (`score_tracker.py`): analiza un vídeo y guarda los cambios de marcador en un CSV.
+### 1. Score tracking (OCR)
 
-## Requisitos
+Reads the physical scoreboard next to the table with PaddleOCR, follows it if the camera moves, discards unstable or impossible readings and rebuilds the match point by point.
 
-- Python 3.12 (probado en Windows 11)
-- Dependencias de `requirements.txt`: PaddlePaddle, PaddleOCR 3.x, yt-dlp y Flask
-- Para descargar de YouTube, yt-dlp puede necesitar [ffmpeg](https://ffmpeg.org/) en el `PATH`
+![Score history of a match](docs/scoreboard.png)
 
-## Instalación
+### 2. 3D reconstruction (neural networks + physics)
+
+| Step | How |
+|---|---|
+| Camera calibration | 6 clicks on the table and net |
+| Ball detection | Custom U-Net (0.9M parameters) over 3 consecutive frames |
+| 2D → 3D and events | Custom transformer (2.9M parameters) trained on 100,000 simulated rallies; outputs the 3D position plus stroke / bounce / net events |
+| Physics fit | Flight with gravity, drag and spin, anchored on the detected events |
+| Players | RTMW3D pose estimation placed in metric 3D, with player identity by shirt colour |
+
+### 3. Match analysis
+
+Serve and rally bounce maps, stroke speed, height over the net and how each point ended. Every point carries a reliability label, and the maps only use what was reconstructed well.
+
+![Bounce maps and statistics per player](docs/match-analysis.png)
+
+## Results
+
+| Metric | Value |
+|---|---|
+| Ball detection (300 hand-labelled frames, 10 px) | 84 % recall, 85 % precision |
+| Ball detection speed (RTX 3090) | 184 fps |
+| Stroke / bounce / net events (80 hand-labelled, ±2 frames) | F1 0.90 |
+| Median reprojection error, two full matches (4K) | 2.4 px and 1.3 px |
+
+**Known limits:** it needs a fixed camera. Some points are still flagged as partial or doubtful, and player identity can be swapped for a whole game when it is misdetected.
+
+## Getting started
+
+The app interface and the detailed docs are in Spanish.
+
+### Score tracking
+
+Needs Python 3.12 (tested on Windows 11); runs on CPU. Downloading from YouTube may also need [ffmpeg](https://ffmpeg.org/) on the `PATH`.
 
 ```bash
 git clone https://github.com/Alex120699/table-tennis-score-tracking.git
 cd table-tennis-score-tracking
 python -m venv .venv
-.venv\Scripts\activate        # Windows  (Linux/macOS: source .venv/bin/activate)
+.venv\Scripts\activate        # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-```
-
-La primera vez que se ejecuta el OCR, PaddleOCR descarga el modelo de reconocimiento.
-
-## Uso
-
-### Interfaz web
-
-```bash
 python app.py
 ```
 
-Abre <http://127.0.0.1:5000> en el navegador (el puerto se cambia con la variable de entorno `PORT`).
+Open <http://127.0.0.1:5000>, paste a YouTube link or a local path, mark the scoreboard on a frame and start the analysis. Results can be corrected by hand and exported to CSV. There is also a command line version: `python score_tracker.py --help`.
 
-1. **Nuevo análisis**: pega el enlace de YouTube (o la ruta de un vídeo local).
-2. Marca el rectángulo del marcador en el fotograma que aparece y prueba la lectura.
-3. Lanza el análisis. Puedes seguir navegando mientras se procesa.
-4. Al terminar, abre la ficha del partido para ver el resultado, poner los nombres de los jugadores, indicar el formato (al mejor de N) y descargar el CSV.
+### 3D reconstruction (optional)
 
-Los partidos se guardan en `data/matches.db` (SQLite), y los vídeos descargados en `videos/`.
+Needs its own Python 3.11 environment in `tt3d/.venv` and an NVIDIA GPU. Setup and usage are in [tt3d/README.md](tt3d/README.md). Once installed, it is launched from the match page of the app.
 
-### Línea de comandos
+The ball detector weights are **not included**: the repository has the code to train them, but the 3D analysis does not run until you do.
 
-```bash
-# Localizar el marcador en un vídeo nuevo: guarda calibracion.png del segundo 60
-python score_tracker.py --video "https://www.youtube.com/watch?v=..." --calibrate 60
+## Project layout
 
-# Analizar el vídeo con la zona del marcador (roi) definida en config.json
-python score_tracker.py --video "https://www.youtube.com/watch?v=..." -v
-```
+| Path | Contents |
+|---|---|
+| `app.py`, `static/` | Flask server and web interface |
+| `score_tracker.py`, `roi_tracker.py` | Scoreboard tracking, OCR and match reconstruction |
+| `stats.py`, `db.py` | Statistics and match history (SQLite) |
+| `analysis3d.py` | Launches and monitors the 3D analysis from the app |
+| `tt3d/` | 3D reconstruction: detection, calibration, networks, physics, pose and three.js viewer |
 
-| Opción | Descripción |
-| --- | --- |
-| `--config RUTA` | Fichero de configuración (por defecto `config.json`) |
-| `--video RUTA_O_URL` | Vídeo local o URL; sobrescribe `video_path` del config |
-| `--calibrate SEG` | Solo guarda las imágenes de calibración del segundo `SEG` y termina |
-| `-v`, `--verbose` | Muestra cada lectura del OCR |
+## Tech
 
-El resultado se guarda en `score.csv` con columnas de tiempo, los cuatro números leídos, el tipo de evento y los puntos y juegos de cada jugador.
+Python · PyTorch · PaddleOCR · OpenCV · ONNX Runtime · SciPy · Numba · Flask · SQLite · three.js
 
-## Configuración (`config.json`)
+## License
 
-| Clave | Descripción |
-| --- | --- |
-| `video_path` | Vídeo por defecto para la línea de comandos |
-| `roi` | Zona del marcador en píxeles (`x`, `y`, `w`, `h`) |
-| `interval_seconds` | Cada cuántos segundos se lee un fotograma |
-| `stable_samples` | Lecturas iguales seguidas necesarias para aceptar un cambio |
-| `download` | Carpeta y resolución máxima de los vídeos descargados |
-| `preprocess` | Altura de línea, margen e inclinación (`shear`) antes del OCR |
-| `track` | Seguimiento del marcador cuando la cámara se mueve |
-| `ocr` | Modelo de PaddleOCR, dispositivo (`cpu`/`gpu`) y confianza mínima |
-
-## Estructura
-
-| Archivo | Contenido |
-| --- | --- |
-| `score_tracker.py` | Lectura del vídeo, seguimiento del marcador, OCR y reconstrucción del partido |
-| `roi_tracker.py` | Recorte y validación de la zona del marcador |
-| `stats.py` | Estadísticas de partido y de jugador |
-| `db.py` | Historial de partidos en SQLite |
-| `app.py` | Servidor Flask con la API y la interfaz web |
-| `static/` | Interfaz web (`index.html`, `app.js`) |
+[MIT](LICENSE)

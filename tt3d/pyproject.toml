@@ -1,0 +1,36 @@
+[project]
+name = "tt3d"
+version = "0.1.0"
+description = "Reconstrucción 3D de puntos de tenis de mesa a partir de un vídeo"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "mediapipe==0.10.14",
+    "numpy<2",
+    "opencv-python-headless",
+    "scipy",
+    "pydantic>=2",
+    "pyyaml",
+    "psutil",
+    "numba",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+# torch con CUDA: pip install torch --index-url https://download.pytorch.org/whl/cu128
+# onnxruntime-gpu 1.22 (CUDA 12, como torch cu128; la 1.31 pide CUDA 13). rtmlib se instala con --no-deps:
+# sus dependencias suben numpy a 2 y añaden opencv-python 5, que rompen el resto.
+gpu = ["torch", "PyNvVideoCodec", "onnxruntime-gpu==1.22.0", "rtmlib==0.0.16"]
+
+[project.scripts]
+tt3d = "tt3d.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["tt3d*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["video: necesita el vídeo de ejemplo (TT3D_SAMPLE_VIDEO)"]
