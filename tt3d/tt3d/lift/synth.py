@@ -40,6 +40,7 @@ class SynthCfg:
     spin_sigma: float = 4.0  # m/s², efecto por vuelo (componentes)
     pre: tuple = (5, 60)  # fotogramas antes del lanzamiento del saque
     post: tuple = (10, 60)  # fotogramas tras el último evento
+    tails: bool = False  # finales más reales: golpes que salen mal, bola que cae de la red botando o que bota en el suelo
 
 
 @njit(cache=True)
@@ -114,6 +115,15 @@ class _Sim:
         seg, vend, code = _flight(p, v, e, self.dt, self.c.g, self.c.drag_k, int(secs / self.dt), table, net)
         return seg, vend, code
 
+    def floor(self):
+        """Uno o dos botes en el suelo (sin etiqueta: el punto ya ha acabado)."""
+        for _ in range(int(self.rng.integers(0, 3))):
+            a = self.path[-1]
+            if len(a) < 3 or a[-1, 1] > 0.05:
+                return
+            v = (a[-1] - a[-2]) / self.dt * np.array([0.7, -0.75, 0.7])
+            self.add(self.fly(a[-1] + np.array([0, 0.03, 0]), v, np.zeros(3), 0.8, table=False, net=False)[0])
+
     def bounce(self, v):
         r = self.rng
         return np.array([v[0] * r.uniform(0.6, 0.95), -v[1] * r.uniform(0.78, 0.95), v[2] * r.uniform(0.6, 0.95)])
@@ -183,10 +193,18 @@ def _try_rally(cfg, rng):
             p = seg[-1].copy()
         else:  # no llega: la bola sigue hasta el suelo o fuera
             S.add(seg)
+            if cfg.tails and code == 0:
+                S.floor()
             break
         # golpe hacia el campo contrario (a veces fallo: larga, ancha o a la red)
         miss = rng.random() > cfg.p_continue
         kind = rng.choice(["long", "wide", "net"], p=[0.4, 0.4, 0.2]) if miss else None
+        if miss and cfg.tails and rng.random() < 0.35:  # le da mal: la bola sale en cualquier dirección
+            d = rng.normal(0, 1, 3)
+            d[1] = abs(d[1]) * rng.choice([1.0, 1.0, -0.5])
+            seg, _, _ = S.fly(p, d / np.linalg.norm(d) * rng.uniform(1.5, 14), S.spin(), 1.5)
+            S.add(seg)
+            break
         for _ in range(30):
             e = S.spin()
             tgt = _land(rng, -side, long=kind == "long", wide=kind == "wide")
@@ -220,7 +238,17 @@ def _try_rally(cfg, rng):
             S.add(seg, "net")
             seg, _, _ = S.fly(seg[-1], np.array([0, -0.5, -np.sign(seg[-1, 2] - seg[-2, 2]) * 0.5]), np.zeros(3), 0.6,
                               table=True, net=False)
+            if cfg.tails:  # rueda y bota en el campo de quien falló hasta salirse
+                v = np.array([rng.normal(0, 0.4), -rng.uniform(1, 2.2), side * rng.uniform(0.1, 1.2)])
+                for _ in range(int(rng.integers(1, 7))):
+                    if len(seg) < 3 or seg[-1, 1] > 0.79 or abs(seg[-1, 0]) > 0.76 or abs(seg[-1, 2]) > 1.36:
+                        break
+                    S.add(seg, "bounce")
+                    v = S.bounce(v)
+                    seg, v, _ = S.fly(seg[-1], v, np.zeros(3), 1.0, table=True, net=False)
         S.add(seg)
+        if cfg.tails:
+            S.floor()
         break
     tail = int(rng.integers(*cfg.post)) * cfg.sub
     last = S.path[-1][-1]

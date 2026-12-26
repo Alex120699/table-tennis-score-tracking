@@ -28,7 +28,9 @@ Para partidos completos hace falta una GPU NVIDIA, PyTorch con CUDA y el extra `
 
 La plantilla es [configs/example.match.yaml](configs/example.match.yaml). Los pesos del detector de bola no están en
 el repositorio: se entrenan con `tt3d ball-data` y `tt3d ball-train` y se esperan en `models/ballnet.pt`. La red
-2D → 3D se entrena sola para la cámara de cada partido, con peloteos sintéticos. Desde la aplicación del marcador se
+2D → 3D se entrena una sola vez para cualquier cámara, con peloteos sintéticos
+(`python -m tt3d.lift.universal --out runs/universal/lift.pt`, alrededor de una hora en una RTX 3090); si no está, se
+entrena una para la cámara de cada partido. Desde la aplicación del marcador se
 lanza todo esto con un botón.
 
 ### Punto suelto

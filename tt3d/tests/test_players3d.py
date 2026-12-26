@@ -69,7 +69,8 @@ def test_select_side_ignores_spectator():
         floor += [(0.1 * np.sin(f / 5), 2.4 * side), (0.5, 8.0 * side)]
         box += [(0, 0, 100, 400), (0, 0, 60, 300)]
     D = dict(n=n, t=np.array(t), floor=np.array(floor, float), box=np.array(box, float),
-             sc=np.ones((2 * n, 133)))
+             sc=np.ones((2 * n, 133)), H=1080,
+             k2=np.tile(np.array([[50.0, 200.0], [600.0, 150.0]])[:, None], (n, 133, 1)))  # cadera de cada uno
     idx = P3.select_side(D, side)
     assert (idx == np.arange(0, 2 * n, 2)).all()
 
@@ -87,3 +88,93 @@ def test_assign_identities_follows_appearance_and_games():
         games[p] = g
     swap, margin = P3.assign_identities(apps, games)
     assert [swap[p] for p in range(30)] == [0] * 10 + [1] * 10 + [0] * 10
+
+
+def test_assign_identities_with_a_side_that_looks_different():
+    """Cámara en un extremo: de cerca y de lejos la misma ropa da histogramas muy distintos."""
+    rng = np.random.default_rng(2)
+    H = {k: (lambda h: h / h.sum(1, keepdims=True))(rng.random((2, 48)) ** 6).ravel() for k in ("A_izq", "A_der", "B_izq", "B_der")}
+    apps, games, truth = {}, {}, []
+    for p in range(40):
+        g = p // 10
+        a_left = g % 2 == 0
+        truth.append(int(not a_left))
+        apps[p] = {"izq": H["A_izq" if a_left else "B_izq"], "der": H["B_der" if a_left else "A_der"]}
+        games[p] = g
+    apps[25]["izq"] = None  # sin apariencia: como sus vecinos
+    swap, _ = P3.assign_identities(apps, games)
+    assert [swap[p] for p in range(40)] == truth
+
+
+def test_assign_identities_without_side_change():
+    rng = np.random.default_rng(3)
+    A, B = rng.random(96), rng.random(96)
+
+    def seen(h):
+        x = np.abs(h + rng.normal(0, 0.05, 96)).reshape(2, 48)
+        return (x / x.sum(1, keepdims=True)).ravel()
+    apps = {p: {"izq": seen(A), "der": seen(B)} for p in range(12)}
+    assert set(P3.assign_identities(apps)[0].values()) == {0}
+
+
+def test_seated_spots_finds_the_umpire_not_the_players():
+    rng = np.random.default_rng(4)
+    pts = []
+    for _ in range(12):
+        t = np.repeat(np.arange(100), 2)
+        umpire = np.array([1.4, 0.6]) + rng.normal(0, 0.003, (100, 2))
+        player = np.array([0.6, 0.6]) + np.cumsum(rng.normal(0, 0.02, (100, 2)), 0) + rng.normal(0, 0.1, 2)
+        pts.append((100, t, np.stack([umpire, player], 1).reshape(-1, 2)))
+    spots = P3.seated_spots(pts)
+    assert len(spots) and np.linalg.norm(spots - [1.4, 0.6], axis=1).max() < 0.05
+
+
+def test_frames_to_look_covers_hits_and_samples_the_rest():
+    S = dict(n=300, event_list=[dict(f=100, label="Golpe A"), dict(f=200, label="Bote")])
+    look = P3.frames_to_look(S)
+    assert look[100 - P3.NEAR[0]:100 + P3.NEAR[1] + 1].all() and look[0] and look[-1]
+    assert np.diff(np.flatnonzero(look)).max() <= P3.FAR_STEP and look[150:299].mean() < 0.25
+
+
+def test_boxes_between_two_detections():
+    a = np.array([[0, 0, 10, 20], [100, 0, 110, 20]], float)
+    b = np.array([[104, 0, 114, 20], [3, 0, 13, 20], [300, 0, 310, 20]], float)
+    first, last = P3.between(a, b, 1 / 3), P3.between(a, b, 2 / 3)
+    assert np.allclose(sorted(first[:, 0]), [1, 100 + 4 / 3]) and np.allclose(sorted(last[:, 0]), [2, 100 + 8 / 3, 300])
+    assert P3.between(np.zeros((0, 5)), b, 0.2).shape == (0, 4)
+
+
+def test_watch_yields_every_wanted_frame_once_and_in_order():
+    class Cap:
+        i = -1
+
+        def grab(self):
+            self.i += 1
+            return self.i < 40
+
+        def read(self):
+            return self.grab(), self.i
+    calls = []
+
+    def det(im):
+        calls.append(im)
+        return np.array([[im, 0, im + 50, 100]], float)
+    look = np.zeros(40, bool)
+    look[::6], look[10:23], look[-1] = True, True, True
+    out = list(P3._watch(Cap(), look, det))
+    assert [t for t, _, _ in out] == np.flatnonzero(look).tolist() and all(t == im for t, im, _ in out)
+    assert all(abs(b[0][0] - t) < 1e-9 for t, _, b in out) and len(calls) < look.sum()
+
+
+def test_select_side_skips_the_frames_nobody_looked_at():
+    n = 60
+    look = np.zeros(n, bool)
+    look[::6], look[20:40] = True, True
+    t = np.flatnonzero(look)
+    k2 = np.zeros((len(t), 133, 2), np.float32)
+    k2[:, :, 0] = 500 + 8 * t[:, None]
+    box = np.stack([k2[:, 0, 0] - 50, np.full(len(t), 100), k2[:, 0, 0] + 50, np.full(len(t), 500)], 1)
+    D = dict(n=n, H=1080, look=look, t=t, k2=k2, sc=np.ones((len(t), 133)), box=box,
+             floor=np.stack([0.05 * t - 1.5, np.full(len(t), 2.0)], 1))
+    idx = P3.select_side(D, 1.0)
+    assert (idx[look] >= 0).all() and (idx[~look] == -1).all()

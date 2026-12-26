@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golpes · Spinline</title>
+<style>
+:root { color-scheme:dark; --bg:#111110; --card:#1a1a19; --soft:#232321; --line:#33322f; --text:#f0efec; --muted:#a3a29a; --accent:#3987e5; --fore:#d9483b; --back:#3b6fd9; --none:#6b6a64; }
+* { box-sizing:border-box; } [hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,"Segoe UI",sans-serif; }
+header { display:flex; gap:12px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--card); }
+header a { color:var(--text); font-weight:700; text-decoration:none; }
+button, select { font:inherit; color:var(--text); background:var(--soft); border:1px solid var(--line); border-radius:8px; padding:9px 12px; cursor:pointer; touch-action:manipulation; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+main { max-width:1500px; margin:0 auto; padding:12px 14px 40px; }
+#bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; position:sticky; top:0; z-index:2; background:var(--bg); padding:8px 0; }
+#tabs { display:flex; gap:6px; overflow-x:auto; max-width:100%; } #tabs button { white-space:nowrap; } #tabs button.on { background:var(--text); color:#111; }
+#tabs span { opacity:.65; font-variant-numeric:tabular-nums; }
+.help { color:var(--muted); font-size:14px; margin:4px 0 10px; } .bad { color:#ff8b80; }
+#grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(168px,1fr)); gap:10px; }
+.hit { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+.hit .pic { display:block; width:100%; aspect-ratio:1; padding:0; border:0; border-radius:0; background:#000 0 0/1800% 100% no-repeat; border-bottom:4px solid var(--none); }
+.hit.derecha .pic { border-color:var(--fore); } .hit.reves .pic { border-color:var(--back); }
+.hit .pic.ready { animation:play 1.9s steps(18,jump-none) infinite; } @keyframes play { from { background-position:0 0; } to { background-position:100% 0; } }
+.hit p { margin:6px 8px 0; font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.set { display:grid; grid-template-columns:1fr 1fr 1fr; gap:4px; padding:6px; } .set button { padding:8px 0; font-size:13px; }
+.derecha [data-k=derecha] { background:var(--fore); color:#fff; } .reves [data-k=reves] { background:var(--back); color:#fff; } .descartado [data-k=descartado] { background:var(--none); color:#fff; }
+.mine { color:#7fd0a0; }
+#big { position:fixed; inset:0; z-index:5; background:rgba(10,10,9,.96); overflow:auto; padding:10px 12px; } #big > div { max-width:560px; margin:0 auto; }
+canvas { display:block; width:100%; max-width:min(100%,58vh); margin:0 auto; aspect-ratio:1; background:#000; border-radius:8px; }
+.row { display:flex; gap:8px; margin-top:10px; } .row > * { flex:1; }
+#big .kind { font-weight:700; padding:18px 4px; } #big .kind.on { color:#fff; } #big [data-k=derecha].on { background:var(--fore); } #big [data-k=reves].on { background:var(--back); } #big [data-k=descartado].on { background:var(--none); }
+#who { text-align:center; margin:8px 0 0; } #slow.on { background:var(--text); color:#111; }
+@media (max-width:600px) { #grid { grid-template-columns:1fr 1fr; } } @media (pointer:coarse) { .keys { display:none; } }
+@media (prefers-reduced-motion:reduce) { .hit .pic.ready { animation:none; background-position:58.8% 0; } }
+</style>
+</head>
+<body>
+<header><a href="/">Spinline</a><span>Golpes</span></header>
+<main>
+  <div id="bar"><div id="tabs"></div><select id="match" aria-label="Partido"></select></div>
+  <p class="help" id="msg">Cargando…</p>
+  <div id="grid"></div>
+</main>
+<div id="big" hidden role="dialog" aria-modal="true" aria-label="Golpe en grande"><div>
+  <canvas id="c" width="448" height="448"></canvas>
+  <p id="who"></p>
+  <div class="row"><button class="kind" data-k="reves">Revés</button><button class="kind" data-k="derecha">Derecha</button><button class="kind" data-k="descartado">No es golpe</button></div>
+  <div class="row"><button id="prev">◀ Anterior</button><button id="slow">Más lento</button><button id="next">Siguiente ▶</button></div>
+  <div class="row"><button id="close">Cerrar</button></div>
+  <p class="help" id="bigmsg"></p>
+  <p class="help keys">Teclas: R revés · D derecha · X no es golpe · ← → moverse · Esc cerrar</p>
+</div></div>
+<script>
+const $ = (i) => document.getElementById(i), NAME = { derecha: "Derecha", reves: "Revés", descartado: "No es golpe", aire: "No la toca", acabado: "Punto ya acabado" };
+const TABS = [["doubt", "Dudosos"], ["derecha", "Derecha"], ["reves", "Revés"], ["descartado", "No es golpe"], ["mine", "Revisados por ti"], ["all", "Todos"]];
+let hits = [], labels = {}, tab = "doubt", list = [], at = -1, img = null, frame = 0, due = 0, slow = false;
+const kind = (h) => labels[h.id] || h.auto;
+const inTab = (h, t) => t === "all" || (t === "mine" ? !!labels[h.id] : t === "doubt" ? h.doubt && !labels[h.id] : kind(h) === t || (t === "descartado" && ["aire", "acabado"].includes(kind(h))));
+const here = (h) => !$("match").value || h.match === +$("match").value;
+const title = (h) => `${h.name}${h.serve ? " · saque" : ""}`;
+const origin = (h) => ["aire", "acabado"].includes(labels[h.id]) ? NAME[labels[h.id]].toLowerCase() : labels[h.id] ? "revisado por ti" : h.auto ? "automático" : "sin decidir";
+function tabs() {
+  $("tabs").replaceChildren(...TABS.map(([t, n]) => {
+    const b = document.createElement("button"), c = document.createElement("span"); b.append(n + " ", c); c.textContent = hits.filter((h) => here(h) && inTab(h, t)).length;
+    b.className = t === tab ? "on" : ""; b.setAttribute("aria-pressed", t === tab); b.onclick = () => { tab = t; draw(); scrollTo(0, 0); }; return b;
+  }));
+}
+const see = new IntersectionObserver((es) => es.forEach((e) => {
+  const p = e.target; if (e.isIntersecting && !p.style.backgroundImage) p.style.backgroundImage = `url(/api/strokes/${p.dataset.id}/strip.jpg)`; p.classList.toggle("ready", e.isIntersecting);
+}), { rootMargin: "300px" });
+function paint(card, h) {
+  card.className = `hit ${kind(h) || ""}`; const i = card.querySelector("i"); i.textContent = origin(h); i.className = labels[h.id] ? "mine" : "";
+  card.querySelectorAll("[data-k]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.k === kind(h)));
+}
+function draw() {
+  list = hits.filter((h) => here(h) && inTab(h, tab)); tabs(); see.disconnect(); $("msg").className = "help";
+  $("msg").textContent = !list.length ? "No hay golpes en este apartado." : tab === "doubt" ? "Empieza por aquí: son los menos claros. Marca lo correcto; toca la imagen para verla en grande." : "Toca la imagen para verla en grande. Si una etiqueta está mal, marca la correcta.";
+  $("grid").replaceChildren(...list.map((h) => {
+    const d = document.createElement("div"), p = document.createElement("button"), t = document.createElement("p"), o = document.createElement("p"), s = document.createElement("div");
+    d.dataset.id = h.id; p.className = "pic"; p.dataset.id = h.id; p.setAttribute("aria-label", `Ver en grande: ${title(h)}`); p.onclick = () => open(list.indexOf(h));
+    t.textContent = title(h); o.append(`Partido ${h.match} · `, document.createElement("i")); s.className = "set";
+    for (const [k, n] of [["reves", "Revés"], ["derecha", "Derecha"], ["descartado", "No"]]) { const b = document.createElement("button"); b.dataset.k = k; b.textContent = n; b.title = NAME[k]; b.onclick = () => mark(h, k); s.append(b); }
+    d.append(p, t, o, s); paint(d, h); see.observe(p); return d;
+  }));
+}
+const queue = {};
+async function mark(h, k) {
+  const old = labels[h.id]; labels[h.id] = k; refresh(h);
+  const job = (queue[h.id] || Promise.resolve()).then(() => fetch(`/api/strokes/${h.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: k }) })).then((r) => { if (!r.ok) throw 0; });
+  queue[h.id] = job.catch(() => {});
+  try { await job; return true; } catch {
+    if (labels[h.id] === k) { if (old) labels[h.id] = old; else delete labels[h.id]; refresh(h); }
+    for (const m of [$("msg"), $("bigmsg")]) { m.className = "help bad"; m.textContent = "Un golpe no se ha guardado: comprueba la conexión y vuelve a marcarlo."; } return false;
+  }
+}
+function refresh(h) { const c = document.querySelector(`.hit[data-id="${h.id}"]`); if (c) paint(c, h); tabs(); if (at >= 0) info(); }
+function sheet(i) { const h = list[i]; if (!h) return null; const m = new Image(); m.src = `/api/strokes/${h.id}.jpg`; return m; }
+function info() {
+  const h = list[at]; $("who").textContent = `${title(h)} · partido ${h.match} · ${origin(h)}`; $("bigmsg").className = "help"; $("bigmsg").textContent = `${at + 1} de ${list.length}`;
+  document.querySelectorAll("#big .kind").forEach((b) => { const on = b.dataset.k === kind(h); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  $("prev").disabled = !at; $("next").disabled = at >= list.length - 1;
+}
+let ahead = {};
+function open(i) {
+  at = i; frame = 4; due = 0; img = ahead[i] || sheet(i); ahead = {}; for (let k = 1; k < 4; k++) ahead[i + k] = sheet(i + k);
+  $("big").hidden = false; document.body.style.overflow = "hidden"; info();
+}
+function close() { const h = list[at]; at = -1; img = null; $("big").hidden = true; document.body.style.overflow = ""; document.querySelector(`.pic[data-id="${h.id}"]`)?.scrollIntoView({ block: "center" }); }
+const step = (d) => { if (list[at + d]) open(at + d); };
+function choose(k) { const h = list[at], last = at >= list.length - 1; mark(h, k); if (!last) step(1); else { $("bigmsg").textContent = "Era el último de este apartado."; } }
+document.querySelectorAll("#big .kind").forEach((b) => { b.onclick = () => choose(b.dataset.k); });
+$("prev").onclick = () => step(-1); $("next").onclick = () => step(1); $("close").onclick = close; $("slow").onclick = () => { slow = !slow; $("slow").classList.toggle("on", slow); };
+document.onkeydown = (e) => {
+  if (at < 0 || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  const f = { r: () => choose("reves"), d: () => choose("derecha"), x: () => choose("descartado"), arrowleft: () => step(-1), arrowright: () => step(1), escape: close }[e.key.toLowerCase()]; if (f) { e.preventDefault(); f(); }
+};
+const g = $("c").getContext("2d");
+(function loop(t) {
+  if (img && img.complete && img.naturalWidth && t >= due) {
+    g.drawImage(img, (frame % 6) * 224, Math.floor(frame / 6) * 224, 224, 224, 0, 0, 448, 448);
+    if (frame === 10) { g.strokeStyle = "#fff"; g.lineWidth = 8; g.strokeRect(4, 4, 440, 440); }
+    due = t + (frame === 10 ? 350 : 70) * (slow ? 2.5 : 1); frame = (frame + 1) % 18;
+  }
+  requestAnimationFrame(loop);
+})(0);
+$("match").onchange = draw;
+(async () => {
+  try {
+    const r = await fetch("/api/strokes"); if (!r.ok) throw 0; const d = await r.json(); hits = d.hits; labels = d.labels;
+    $("match").replaceChildren(new Option("Todos los partidos", ""), ...[...new Set(hits.map((h) => h.match))].sort((a, b) => a - b).map((m) => new Option(`Partido ${m}`, m))); draw();
+  } catch { $("msg").className = "help bad"; $("msg").textContent = "No se ha podido conectar con Spinline."; }
+})();
+</script>
+</body>
+</html>

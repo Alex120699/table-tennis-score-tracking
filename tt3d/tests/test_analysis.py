@@ -60,3 +60,14 @@ def test_unseen_serves_follow_the_two_point_rotation():
     _fill_servers(pts)
     assert [p["server"] for p in pts] == ["A", "A", "B", "B", "A", "A"]
     assert pts[1]["server_by"] == "regla" and not any(p["flags"] for p in pts)
+
+
+def test_last_hit_of_the_rival_is_kept_when_the_ball_had_landed():
+    """La bola bota bien en el campo de B, él la toca y sale rebotada hacia el lado de A: es un golpe de B."""
+    ev, bo = _rally()
+    row = dict(id=0, winner="izq", score_after=[1, 0, 0, 0], px_median=3.0)
+    strokes = [(10, "A", "derecha"), (60, "B", "revés"), (110, "A", "derecha")]
+    p = analyze_point(_scene(ev + [(150, (1.4, 1.2, 0.6))], bo, strokes), row)
+    assert [s["who"] for s in p["shots"]] == ["A", "B", "A", "B"] and p["shots"][-1]["by"] == "resto"
+    p = analyze_point(_scene(ev + [(150, (0.1, 0.78, 0.6))], bo, strokes), row)  # a ras de mesa: bola suelta
+    assert [s["who"] for s in p["shots"]] == ["A", "B", "A"] and "golpe_final_descartado" in p["flags"]

@@ -4,13 +4,14 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from .net import POS_C, POS_S, features
+from .net import N_FEAT, POS_C, POS_S, features, features_table
 from .train import peaks
 
 
 @torch.no_grad()
-def lift_chain(net, frames: dict, thr: float = 0.3):
-    """frames: {f: (u, v)} en píxeles de trabajo (1080p), la cadena de ``ball.link``. Devuelve
+def lift_chain(net, frames: dict, thr: float = 0.3, table=None):
+    """frames: {f: (u, v)} en píxeles de trabajo (1080p), la cadena de ``ball.link``. ``table``: los 6 puntos de la mesa
+    en esos mismos píxeles, que necesita la red única. Devuelve
     (eventos [(f, tipo, prob)], {f: xyz}, prob (T, 3), f0)."""
     fs = sorted(frames)
     f0, f1 = fs[0], fs[-1]
@@ -19,7 +20,7 @@ def lift_chain(net, frames: dict, thr: float = 0.3):
     vis = np.zeros(T, bool)
     for f, p in frames.items():
         uv[f - f0], vis[f - f0] = p[:2], True
-    x = torch.from_numpy(features(uv, vis))[None].cuda()
+    x = torch.from_numpy(features(uv, vis) if net.n_feat == N_FEAT else features_table(uv, vis, table))[None].cuda()
     p, lg = net(x)
     pos = p[0].float().cpu().numpy() * POS_S + POS_C
     prob = torch.sigmoid(lg[0].float()).cpu().numpy()
@@ -50,7 +51,8 @@ def evaluate_points(net, cfg_path, run_dir, thr: float = 0.3, tols=(1, 2), log=p
     for pid in sorted((k for k, v in man.items() if v.get("events")), key=int):
         p = pts[int(pid)]
         m = link(det, p["f_start"] - 30, p["f_end"] + 30)[0]
-        ev, pos, _, _ = lift_chain(net, {f: v[:2] for f, v in m.frames.items()}, thr)
+        ev, pos, _, _ = lift_chain(net, {f: v[:2] for f, v in m.frames.items()}, thr,
+                                    np.asarray(cfg.calibration.image_points, float) / cfg.zone.scale)
         M = man[pid]["events"]
         last = max(e["f"] for e in M)
         A = [dict(f=f, kind=k) for f, k, _ in ev if f <= last + 3]

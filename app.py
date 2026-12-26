@@ -31,8 +31,12 @@ from werkzeug.exceptions import HTTPException
 
 import analysis3d
 import db
+import rally_web
 import score_tracker as st
 import stats
+import strokes_web
+import timeline
+import video_web
 
 ROOT = Path(__file__).parent
 BASE_CFG = st.load_config(ROOT / "config.json")
@@ -42,6 +46,10 @@ LOG_FORMAT = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)
 log = logging.getLogger("app")
 
 app = Flask(__name__, static_folder=None)
+app.register_blueprint(rally_web.bp)
+app.register_blueprint(video_web.bp)
+app.register_blueprint(strokes_web.bp)
+app.register_blueprint(timeline.bp)
 
 
 def setup_logging() -> None:
@@ -194,7 +202,10 @@ def job_status():
 @app.post("/api/videos")
 def load_video():
     """Descarga (si es un enlace) y prepara un vídeo para calibrarlo."""
-    source = (request.json or {}).get("source", "").strip()
+    data = request.json or {}
+    source = data.get("source", "").strip()
+    # Reanálisis: se usa el fichero con el que se calibró, aunque ahora se descargue a más resolución
+    previous = match_or_404(int(data["replace"])) if data.get("replace") else None
     if not source:
         return jsonify(error="Falta el enlace o la ruta del vídeo"), 400
     if job["stage"] in ("downloading", "running"):
@@ -208,7 +219,10 @@ def load_video():
 
     def worker() -> None:
         try:
-            path, title, date = st.resolve_video(source, BASE_CFG, hook)
+            if previous and previous["source"] == source and Path(previous["video_path"]).is_file():
+                path, title, date = previous["video_path"], previous["title"], previous["match_date"]
+            else:
+                path, title, date = st.resolve_video(source, BASE_CFG, hook)
             if not Path(path).is_file():
                 raise FileNotFoundError(f"No existe el vídeo: {path}")
             path = str(Path(path).resolve())  # misma clave en el historial venga de URL o de ruta
@@ -342,6 +356,9 @@ def create_match():
     def on_event(event: st.ScoreEvent) -> None:
         db.append_event(match_id, {"t": event.time_s, "score": list(event.score), "event": event.event})
 
+    def on_rewrite(events: list[st.ScoreEvent]) -> None:
+        db.replace_events(match_id, [{"t": e.time_s, "score": list(e.score), "event": e.event} for e in events])
+
     # Log propio del partido con todas las lecturas (DEBUG); lo importante sube también a app.log.
     mlog = logging.getLogger(f"match.{match_id}")
     handler = logging.FileHandler(match_log_path(match_id), mode="w", encoding="utf-8")
@@ -353,7 +370,8 @@ def create_match():
     def worker() -> None:
         try:
             with ocr_lock:
-                st.run(cfg, on_sample=on_sample, on_event=on_event, should_stop=stop_flag.is_set, logger=mlog)
+                st.run(cfg, on_sample=on_sample, on_event=on_event, should_stop=stop_flag.is_set, logger=mlog,
+                       on_rewrite=on_rewrite)
             if stop_flag.is_set():
                 db.finish_match(match_id, "stopped", f"Detenido en {st.format_time(job['current_time'])}")
             else:

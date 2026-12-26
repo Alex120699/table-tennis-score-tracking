@@ -54,6 +54,23 @@ def _net_clearance(b, f0, f1):
     return None
 
 
+def _kind(S, who, f, st):
+    """Derecha, revés o None. Con la red del esqueleto vale para cualquier golpe, también sin pala medida."""
+    if "stroke_side" in S:
+        return S["stroke_side"].get(who, {}).get(str(f))
+    return None if st is None else st["kind"]
+
+
+def _returned(ev, i0, i1, zs, b) -> bool:
+    """La bola del golpe ``i0`` (de quien juega en el signo ``zs``) botó una vez, dentro y en el campo contrario, y en
+    ``i1`` cambia de rumbo en alto: la ha tocado el rival, aunque la bola salga mal y parezca seguir en el otro lado."""
+    mid = ev[i0 + 1:i1]
+    far = [x for x in mid if x["k"] == "b" and np.sign(x["p"][2]) == -zs]
+    pos = _near(b, ev[i1]["f"])
+    return bool(len(far) == 1 and mid[-1] is far[0] and pos is not None and pos[1] > TABLE_Y + 0.15
+                and abs(far[0]["p"][0]) <= HALF_W + MARGIN and abs(far[0]["p"][2]) <= HALF_L + MARGIN)
+
+
 def analyze_point(S: dict, row: dict) -> dict:
     """S: scene.json; row: fila del punto (``winner`` = lado 'izq'/'der', ``score_after``)."""
     fps = S.get("fps", 60.0)
@@ -87,6 +104,10 @@ def analyze_point(S: dict, row: dict) -> dict:
     # «golpes» finales sin pala medida y del mismo lado que el anterior: la bola ya suelta (suelo, red, la mano
     # que la recoge), no un golpe
     while len(hits) > 1 and attr[-1][0] is None and attr[-1][1] == attr[-2][1]:
+        prev = attr[-2][1]
+        if prev in zsign and _returned(ev, hits[-2], hits[-1], zsign[prev], b):
+            attr[-1] = (None, next((k for k in zsign if k != prev), None), "resto")
+            break
         ev = [x for j, x in enumerate(ev) if j != hits[-1]]
         hits.pop()
         attr.pop()
@@ -100,7 +121,7 @@ def analyze_point(S: dict, row: dict) -> dict:
         after = [x for x in ev[i + 1:] if x["f"] <= nxt and x["k"] != "G"]
         bn = [x for x in after if x["k"] == "b"]
         net = any(x["k"] == "R" for x in after)
-        sh = dict(f=e["f"], n=n + 1, who=who, by=src, serve=n == 0, kind=None if st is None else st["kind"],
+        sh = dict(f=e["f"], n=n + 1, who=who, by=src, serve=n == 0, kind=_kind(S, who, e["f"], st),
                   speed=_speed_after(b, e["f"], fps), net_touch=net,
                   clearance=_net_clearance(b, e["f"], nxt), land=None, valid=None)
         if who is not None:

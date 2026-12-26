@@ -44,6 +44,10 @@ def load_config(path: str | Path) -> dict[str, Any]:
         return json.load(fh)
 
 
+# VP9 es lo que ha visto el detector de bola del 3D; si no lo hay, lo mejor disponible.
+FORMAT_HIGH_RES = ("bv*[height<={h}][vcodec^=vp09]+ba/bv*[height<={h}][vcodec^=vp9]+ba/bv*[height<={h}]+ba/b")
+
+
 def resolve_video(
     source: str, cfg: dict[str, Any], progress_hook: Callable[[dict[str, Any]], None] | None = None
 ) -> tuple[str, str, str | None]:
@@ -52,8 +56,9 @@ def resolve_video(
     La fecha ("AAAA-MM-DD") es la de subida a YouTube o, para un archivo local, la de su última
     modificación: una aproximación a la fecha del partido que luego se puede corregir.
 
-    Se descarga solo la pista de vídeo y se prefiere H.264 (avc1), que OpenCV decodifica sin
-    problemas; AV1/VP9 pueden fallar según la build de OpenCV. Si ya está descargado, se reutiliza.
+    Hasta 1080p se descarga solo la pista de vídeo y se prefiere H.264 (avc1), que OpenCV decodifica
+    sin problemas. Por encima, YouTube no ofrece H.264: se pide VP9 con audio y con el mismo nombre que
+    usa el análisis 3D, para que un único fichero sirva para los dos. Si ya está descargado, se reutiliza.
     """
     if not source.startswith(("http://", "https://")):
         path = Path(source)
@@ -63,7 +68,7 @@ def resolve_video(
 
     dl_cfg = cfg.get("download", {})
     max_height = dl_cfg.get("max_height", 1080)
-    out_dir = Path(dl_cfg.get("dir", "videos"))
+    out_dir = Path(__file__).resolve().parent / dl_cfg.get("dir", "videos")  # no depende de desde dónde se lance
     out_dir.mkdir(parents=True, exist_ok=True)
     opts = {
         "format": f"bv*[vcodec^=avc1][height<={max_height}]/bv*[height<={max_height}]",
@@ -72,6 +77,9 @@ def resolve_video(
         "quiet": True,
         "noprogress": progress_hook is not None,
     }
+    if max_height > 1080:
+        opts.update({"format": FORMAT_HIGH_RES.format(h=max_height), "merge_output_format": "mkv",
+                     "outtmpl": str(out_dir / "%(id)s_%(height)sp_3d.%(ext)s")})
     if progress_hook:
         opts["progress_hooks"] = [progress_hook]
     # YouTube necesita un runtime de JS para ofrecer todos los formatos; yt-dlp solo usa deno por defecto.
@@ -80,6 +88,8 @@ def resolve_video(
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(source, download=True)
         path = ydl.prepare_filename(info)
+        if max_height > 1080:
+            path = str(Path(path).with_suffix(".mkv"))
     log.info("Vídeo: %s (%sx%s) -> %s", info.get("title"), info.get("width"), info.get("height"), path)
     upload = info.get("upload_date")  # "AAAAMMDD"
     date = f"{upload[:4]}-{upload[4:6]}-{upload[6:]}" if upload else None
@@ -129,6 +139,124 @@ def iter_samples(video_path: str, interval_s: float) -> Iterator[tuple[float, np
             index += 1
     finally:
         cap.release()
+
+
+class _FFmpegStartError(RuntimeError):
+    """ffmpeg no ha llegado a dar ningún fotograma (no está, no abre el vídeo...)."""
+
+
+def iter_region_samples(video_path: str, interval_s: float,
+                        region: dict[str, int]) -> Iterator[tuple[float, np.ndarray]]:
+    """Como ``iter_samples``, pero devuelve solo la zona ``region`` de cada fotograma muestreado.
+
+    Decodificar todos los fotogramas (60 por segundo) para quedarse con uno es lo más lento del
+    análisis, sobre todo en 4K. Con ffmpeg se decodifica en otro proceso (en 4K con la GPU de
+    NVIDIA si la hay, que es más rápida que la CPU) mientras se hace el OCR, y solo se convierten
+    y copian la zona pedida de los fotogramas muestreados. Son los mismos fotogramas que da
+    ``iter_samples`` (uno de cada ``round(fps * interval_s)`` por número de fotograma), con el
+    mismo tiempo y los mismos píxeles. Sin ffmpeg, se recorta lo que da ``iter_samples``.
+    """
+    x, y, w, h = region["x"], region["y"], region["w"], region["h"]
+    if shutil.which("ffmpeg"):
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            raise FileNotFoundError(f"No se pudo abrir el vídeo: {video_path}")
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0  # el mismo que usa iter_samples, para dar los mismos tiempos
+        height = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        cap.release()
+        # En 1080p la CPU decodifica más rápido que la GPU (contando su arranque).
+        for gpu in ((True, False) if height > 1080 else (False,)):
+            try:
+                yield from _iter_ffmpeg_region(video_path, fps, max(1, round(fps * interval_s)), region, gpu)
+                return
+            except _FFmpegStartError as exc:
+                log.info("ffmpeg%s no ha podido decodificar el vídeo: %s", " con GPU" if gpu else "", exc)
+        log.warning("No se pudo decodificar con ffmpeg; se usa OpenCV, más lento")
+    for time_s, frame in iter_samples(video_path, interval_s):
+        yield time_s, frame[y:y + h, x:x + w]
+
+
+def _iter_ffmpeg_region(video_path: str, fps: float, step: int, region: dict[str, int],
+                        gpu: bool) -> Iterator[tuple[float, np.ndarray]]:
+    import queue
+    import subprocess
+    import threading
+
+    x, y, w, h = region["x"], region["y"], region["w"], region["h"]
+    # select cuenta los fotogramas decodificados (n), igual que el índice de iter_samples.
+    select = f"select='not(mod(n\\,{step}))'"
+    # Conversión a BGR igual que la de OpenCV (BT.601 desde yuv420p): mismos píxeles.
+    convert = f"crop={w}:{h}:{x}:{y},format=yuv420p,scale=in_color_matrix=bt601:flags=bicubic,format=bgr24"
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
+    if gpu:
+        # Los fotogramas se quedan en la GPU; solo se descargan los muestreados.
+        cmd += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+        vf = f"{select},hwdownload,format=nv12,{convert}"
+    else:
+        vf = f"{select},{convert}"
+    cmd += ["-i", video_path, "-map", "0:v:0", "-an", "-sn", "-vf", vf,
+            "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as exc:
+        raise _FFmpegStartError(str(exc)) from exc
+    size = w * h * 3
+    frames: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
+    stderr: list[bytes] = []
+
+    # Hilo lector: ffmpeg sigue decodificando los siguientes fotogramas mientras se hace el OCR.
+    def pump() -> None:
+        try:
+            while len(data := proc.stdout.read(size)) == size:
+                frames.put(data)
+        finally:
+            frames.put(None)
+
+    def drain_stderr() -> None:
+        stderr.append(proc.stderr.read())
+
+    threading.Thread(target=pump, daemon=True).start()
+    err_thread = threading.Thread(target=drain_stderr, daemon=True)
+    err_thread.start()
+    count = 0
+    try:
+        while (data := frames.get()) is not None:
+            yield count * step / fps, np.frombuffer(data, np.uint8).reshape(h, w, 3)
+            count += 1
+        code = proc.wait()
+    finally:
+        if proc.poll() is None:  # se ha dejado de pedir muestras (análisis detenido)
+            proc.kill()
+            while True:  # vaciar la cola desbloquea al hilo lector si esperaba sitio
+                try:
+                    frames.get_nowait()
+                except queue.Empty:
+                    break
+            proc.wait()
+    if code != 0:
+        err_thread.join(5)
+        lines = b"".join(stderr).decode("utf-8", "replace").strip().splitlines()
+        message = lines[-1] if lines else f"código {code}"
+        if count == 0:
+            raise _FFmpegStartError(message)
+        raise RuntimeError(f"ffmpeg falló tras {count} muestras: {message}")
+
+
+def analysis_region(segments: list[CameraSegment], track_cfg: dict[str, Any],
+                    width: int, height: int) -> dict[str, int]:
+    """Zona del fotograma que necesita el análisis: las roi de todas las posiciones de cámara con
+    holgura para que el seguimiento pueda buscar alrededor y el marcador desplazarse."""
+    pad = scaled_track_params({"margin": track_cfg.get("margin", 60)}, height)["margin"] * REGION_MARGIN_FACTOR
+    x0 = max(0, min(s.roi["x"] for s in segments) - pad) // 2 * 2  # par: el croma de yuv420p va a pares
+    y0 = max(0, min(s.roi["y"] for s in segments) - pad) // 2 * 2
+    x1 = min(width, max(s.roi["x"] + s.roi["w"] for s in segments) + pad)
+    y1 = min(height, max(s.roi["y"] + s.roi["h"] for s in segments) + pad)
+    return {"x": x0, "y": y0, "w": (x1 - x0) // 2 * 2, "h": (y1 - y0) // 2 * 2}
+
+
+# La zona decodificada es la del marcador más este múltiplo del margen de búsqueda del seguimiento.
+REGION_MARGIN_FACTOR = 4
 
 
 def deskew(board: np.ndarray, shear: float) -> np.ndarray:
@@ -195,6 +323,32 @@ def parse_board(text: str, confidence: float, min_confidence: float, prev: Score
     return candidates[0]
 
 
+def repair_reading(reading: Score | None, prev: Score | None) -> Score | None:
+    """Corrige dos lecturas imposibles en un partido, comparándolas con el último marcador aceptado.
+
+    - Cifra perdida: un 10 u 11 que pasa a 0 o 1 sin acabar el juego es "10" leído a medias.
+    - Juego fantasma: sube un juego pero los puntos siguen igual o suben uno; al acabar un juego
+      los puntos vuelven a cero.
+
+    Solo se actúa si el rival ya tenía puntos: con 10-0 es más probable que el 10 fuera el error.
+    """
+    if reading is None or prev is None:
+        return reading
+    (p1, g1, g2, p2), (q1, h1, h2, q2) = reading, prev
+    same_games = (g1, g2) == (h1, h2)
+    extra_game = (g1 - h1, g2 - h2) in ((1, 0), (0, 1))
+    if not (same_games or extra_game):
+        return reading
+    rival_min = 1 if same_games else 3  # tras acabar un juego, 0-1 o 1-2 sí son marcadores normales
+    if q1 >= 10 and p1 <= 1 and q2 >= rival_min and p2 - q2 in (0, 1):
+        p1 = q1
+    elif q2 >= 10 and p2 <= 1 and q1 >= rival_min and p1 - q1 in (0, 1):
+        p2 = q2
+    if extra_game and q1 + q2 >= 3 and p1 - q1 in (0, 1) and p2 - q2 in (0, 1):
+        g1, g2 = h1, h2
+    return p1, g1, g2, p2
+
+
 # Modelos OCR ya cargados (tardan varios segundos), compartidos entre instancias de BoardReader.
 _MODELS: dict[tuple[str, str], Any] = {}
 
@@ -221,13 +375,81 @@ class BoardReader:
         self.line_height = pre.get("line_height", 48)
         self.pad = pre.get("pad", 4)
         self.shear = pre.get("shear", 0.0)
+        self.crop_digits = ocr_cfg.get("crop_digits", True)  # False: leer siempre el recuadro entero
 
     def read(self, board: np.ndarray, prev: Score | None = None,
              shear: float | None = None) -> tuple[Score | None, tuple[str, float]]:
         shear = self.shear if shear is None else shear
-        result = self.model.predict([prepare_line(board, shear, self.line_height, self.pad)])[0]
-        raw = (result["rec_text"], float(result["rec_score"]))
-        return parse_board(*raw, self.min_confidence, prev), raw
+        # Primero solo la fila de dígitos: si el recuadro incluye algo más (el logo del marcador, el
+        # borde de la mesa...), el reconocedor suele comerse cifras ("1008" por 10-0-0-8) y además
+        # con confianza alta. Si no se distingue la fila, o la lectura es dudosa, se prueba el
+        # recuadro entero y se queda la mejor de las dos.
+        straight = deskew(board, shear)
+        row = digit_row(straight) if self.crop_digits else None
+        attempts = ([row] if row is not None else []) + [straight]
+        best: tuple[Score | None, tuple[str, float]] | None = None
+        for img in attempts:
+            result = self.model.predict([prepare_line(img, 0.0, self.line_height, self.pad)])[0]
+            raw = (result["rec_text"], float(result["rec_score"]))
+            reading = parse_board(*raw, self.min_confidence, prev)
+            if best is None or (reading is not None and (best[0] is None or raw[1] > best[1][1])):
+                best = (reading, raw)
+            if reading is not None and raw[1] >= REREAD_BELOW:
+                break
+        return best
+
+
+# Por debajo de esta confianza (o si la lectura no cuadra) se prueba también el recuadro entero.
+REREAD_BELOW = 0.95
+
+
+def digit_row(board: np.ndarray, pad: int = 5) -> np.ndarray | None:
+    """Recorta el marcador (ya enderezado) a la fila de dígitos, o ``None`` si no se distingue.
+
+    Los dígitos de las tarjetas son de color (amarillo, naranja, verde...) sobre fondo gris o negro:
+    se buscan las manchas saturadas y se quedan las altas, que son las cifras; las bajas (el logo de
+    debajo, letras pequeñas) y lo que no tiene color (pared, mesa) quedan fuera.
+    """
+    hsv = cv2.cvtColor(board, cv2.COLOR_BGR2HSV)
+    color = cv2.multiply(hsv[..., 1], hsv[..., 2], scale=1 / 255)
+    color = cv2.normalize(color, None, 0, 255, cv2.NORM_MINMAX)
+    _, mask = cv2.threshold(color, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if n <= 2:
+        return None
+    heights = stats[1:, cv2.CC_STAT_HEIGHT]
+    tall = [i + 1 for i in range(n - 1)
+            if heights[i] >= 0.5 * heights.max() and stats[i + 1, cv2.CC_STAT_AREA] > 20]
+    x0 = min(stats[i, cv2.CC_STAT_LEFT] for i in tall)
+    y0 = min(stats[i, cv2.CC_STAT_TOP] for i in tall)
+    x1 = max(stats[i, cv2.CC_STAT_LEFT] + stats[i, cv2.CC_STAT_WIDTH] for i in tall)
+    y1 = max(stats[i, cv2.CC_STAT_TOP] + stats[i, cv2.CC_STAT_HEIGHT] for i in tall)
+    h, w = board.shape[:2]
+    if (y1 - y0) > 0.9 * h or (y1 - y0) < 0.25 * h or (x1 - x0) < 0.3 * w:
+        return None  # no se distingue una fila de cifras: mejor no recortar
+    return board[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad]
+
+
+# Reutilizar la lectura anterior en vez de pasar el OCR (``run``): el recorte apenas ha cambiado
+# (como mucho un ``UNCHANGED_MAX_FRACTION`` de los píxeles difiere en más de ``UNCHANGED_PIXEL_DIFF``
+# niveles de gris, tras suavizar el ruido de compresión) y esa lectura era clara. Con lecturas
+# dudosas no se reutiliza: ahí el OCR cambia de opinión con diferencias mínimas de píxeles.
+UNCHANGED_PIXEL_DIFF = 30
+UNCHANGED_MAX_FRACTION = 0.01
+REUSE_MIN_CONFIDENCE = 0.95
+
+
+def board_changed(before: np.ndarray, after: np.ndarray) -> bool:
+    """¿Ha cambiado el marcador entre dos recortes de la misma roi?
+
+    Una tarjeta que se gira, una mano o un jugador que lo tapa cambian muchos píxeles; el ruido de
+    compresión del vídeo, casi ninguno de forma apreciable.
+    """
+    if before.shape != after.shape:
+        return True
+    a = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    b = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    return np.count_nonzero(cv2.absdiff(a, b) > UNCHANGED_PIXEL_DIFF) > UNCHANGED_MAX_FRACTION * a.size
 
 
 class BoardTracker:
@@ -243,6 +465,7 @@ class BoardTracker:
     def __init__(self, frame: np.ndarray, roi: dict[str, int], margin: int = 60, min_score: float = 0.5,
                  max_step: int = 20, strong_score: float = 0.85) -> None:
         self.template = cv2.cvtColor(extract_roi(frame, roi), cv2.COLOR_BGR2GRAY)
+        self.frame_size = frame.shape[:2]  # (alto, ancho) del fotograma completo
         self.anchor = dict(roi)
         self.roi = dict(roi)
         self.margin = margin
@@ -251,20 +474,31 @@ class BoardTracker:
         self.strong_score = strong_score
         self.last_score = 1.0
 
-    def _search(self, gray: np.ndarray, around: dict[str, int]) -> tuple[float, int, int] | None:
-        height, width = gray.shape[:2]
+    def _search(self, gray: np.ndarray, around: dict[str, int],
+                origin: tuple[int, int] = (0, 0)) -> tuple[float, int, int] | None:
+        """``gray`` puede ser solo una zona del fotograma cuya esquina está en ``origin`` (x, y)."""
+        height, width = self.frame_size
         x, y, w, h = around["x"], around["y"], around["w"], around["h"]
         x0, y0 = max(0, x - self.margin), max(0, y - self.margin)
         x1, y1 = min(width, x + w + self.margin), min(height, y + h + self.margin)
-        window = gray[y0:y1, x0:x1]
+        ox, oy = origin
+        # Recortada a lo que hay en ``gray`` (con el fotograma completo, origin=(0, 0), no cambia nada).
+        x0, y0 = max(x0, ox), max(y0, oy)
+        x1, y1 = min(x1, ox + gray.shape[1]), min(y1, oy + gray.shape[0])
+        window = gray[y0 - oy:y1 - oy, x0 - ox:x1 - ox]
         if window.shape[0] < h or window.shape[1] < w:
             return None
         _, score, _, (bx, by) = cv2.minMaxLoc(cv2.matchTemplate(window, self.template, cv2.TM_CCOEFF_NORMED))
         return float(score), x0 + bx, y0 + by
 
-    def locate(self, frame: np.ndarray) -> dict[str, int]:
+    def locate(self, frame: np.ndarray, origin: tuple[int, int] = (0, 0)) -> dict[str, int]:
+        """Posición del marcador (coordenadas del fotograma completo).
+
+        ``frame`` puede ser el fotograma completo o solo la zona de alrededor del marcador, con su
+        esquina superior izquierda en ``origin``.
+        """
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        found = [r for r in (self._search(gray, self.roi), self._search(gray, self.anchor)) if r]
+        found = [r for r in (self._search(gray, self.roi, origin), self._search(gray, self.anchor, origin)) if r]
         if not found:
             return self.roi
         score, x, y = max(found)
@@ -318,16 +552,29 @@ class SegmentedLocator:
     def index_at(self, time_s: float) -> int:
         return max(i for i, seg in enumerate(self.segments) if seg.start <= time_s)
 
-    def locate(self, frame: np.ndarray, time_s: float) -> tuple[int, dict[str, int], float, float | None]:
-        """Devuelve (posición, roi, inclinación, coincidencia del seguimiento)."""
+    def locate(self, frame: np.ndarray, time_s: float,
+               origin: tuple[int, int] = (0, 0)) -> tuple[int, dict[str, int], float, float | None]:
+        """Devuelve (posición, roi, inclinación, coincidencia del seguimiento).
+
+        ``frame`` puede ser solo una zona del fotograma con su esquina en ``origin`` (ver
+        ``BoardTracker.locate``); la roi devuelta está siempre en coordenadas del fotograma completo.
+        """
         i = self.index_at(time_s)
         seg = self.segments[i]
         if not self.tracking:
             return i, seg.roi, seg.shear, None
         if i not in self.trackers:
-            self.trackers[i] = BoardTracker(read_frame(self.video_path, seg.calibration_time), seg.roi, **self.params)
+            reference = read_frame(self.video_path, seg.calibration_time)
+            params = scaled_track_params(self.params, reference.shape[0])
+            self.trackers[i] = BoardTracker(reference, seg.roi, **params)
         tracker = self.trackers[i]
-        return i, tracker.locate(frame), seg.shear, tracker.last_score
+        return i, tracker.locate(frame, origin), seg.shear, tracker.last_score
+
+
+def scaled_track_params(params: dict[str, Any], frame_height: int) -> dict[str, Any]:
+    """``margin`` y ``max_step`` son píxeles a 1080p: en 4K el mismo movimiento son el doble."""
+    scale = max(1.0, frame_height / 1080)
+    return {k: round(v * scale) if k in ("margin", "max_step") else v for k, v in params.items()}
 
 
 def classify_change(prev: Score | None, new: Score) -> str:
@@ -351,6 +598,37 @@ def classify_change(prev: Score | None, new: Score) -> str:
     if (h1, h2) == (g1, g2 + 1):
         return "juego der."
     return "irregular"
+
+
+def lost_digit(wrong: int, right: int) -> bool:
+    """¿Es ``wrong`` lo que queda de ``right`` (10 u 11) si el OCR se come una cifra? 10 → 1 o 0."""
+    return right >= 10 and str(wrong) in str(right)
+
+
+def fix_lost_digit(events: list["ScoreEvent"]) -> bool:
+    """Corrige hacia atrás un marcador al que el OCR le comió una cifra.
+
+    Si el último cambio solo se explica porque el anterior había perdido una cifra (1-0-0-8 y
+    luego 10-0-0-8; 4-1-1-0 y luego 5-1-1-10), el anterior era una lectura errónea: se corrige ahí,
+    y el último pasa a ser un cambio normal (o desaparece si ya no cambia nada). Es el caso que
+    ``repair_reading`` no puede resolver: el primer marcador del vídeo, sin nada antes con que
+    comparar, o un 10 leído mal desde el primer momento.
+    """
+    prev, new = events[-2].score, events[-1].score
+    if prev[1:3] != new[1:3]:
+        return False
+    for side, other in ((0, 3), (3, 0)):
+        if lost_digit(prev[side], new[side]) and new[other] - prev[other] in (0, 1):
+            fixed = list(prev)
+            fixed[side] = new[side]
+            fixed = tuple(fixed)
+            before = events[-3].score if len(events) > 2 else None
+            events[-2] = ScoreEvent(events[-2].time_s, fixed, label_change(before, fixed))
+            last = events.pop()
+            if last.score != fixed:
+                events.append(ScoreEvent(last.time_s, last.score, label_change(fixed, last.score)))
+            return True
+    return False
 
 
 @dataclass
@@ -619,11 +897,13 @@ def run(
     should_stop: Callable[[], bool] | None = None,
     reader: BoardReader | None = None,
     logger: logging.Logger = log,
+    on_rewrite: Callable[[list[ScoreEvent]], None] | None = None,
 ) -> list[ScoreEvent]:
     """Recorre el vídeo y devuelve los cambios de marcador.
 
     ``on_sample`` recibe cada lectura, ``on_event`` cada cambio aceptado y ``should_stop``
-    permite cancelar desde otro hilo. Cada lectura se registra en ``logger`` a nivel DEBUG, los
+    permite cancelar desde otro hilo. Si un cambio corrige uno anterior (``fix_lost_digit``), en
+    vez de ``on_event`` se llama a ``on_rewrite`` con la lista completa de cambios. Cada lectura se registra en ``logger`` a nivel DEBUG, los
     cambios a nivel INFO y los problemas (tramos largos sin lectura, cambios irregulares) a nivel
     WARNING; al final se registra un resumen.
     """
@@ -650,16 +930,34 @@ def run(
             logger.warning("%.0f s sin lecturas válidas (%s–%s): ¿marcador tapado o fuera de la zona?",
                            now - last_valid, format_time(last_valid), format_time(now))
 
+    info = video_info(cfg["video_path"])
+    region = analysis_region(segments, track_cfg, int(info["width"]), int(info["height"]))
+    origin = (region["x"], region["y"])
+    # Última lectura clara del OCR: (posición, roi, recorte del marcador, texto, confianza).
+    last_ocr: tuple[int, dict[str, int], np.ndarray, str, float] | None = None
+    reuse = cfg.get("ocr", {}).get("reuse_unchanged", True)
+    ocr_calls = 0
     time_s = 0.0
-    for time_s, frame in iter_samples(cfg["video_path"], cfg.get("interval_seconds", 1.0)):
+    for time_s, frame in iter_region_samples(cfg["video_path"], cfg.get("interval_seconds", 1.0), region):
         if should_stop and should_stop():
             logger.info("Detenido por el usuario en %s", format_time(time_s))
             break
-        segment, roi, shear, track_score = locator.locate(frame, time_s)
+        segment, roi, shear, track_score = locator.locate(frame, time_s, origin)
         if segment != current_segment:
             current_segment = segment
             logger.info("%s cambio a la posición de cámara %d", format_time(time_s), segment + 1)
-        reading, (text, conf) = reader.read(extract_roi(frame, roi), tracker.current, shear)
+        board = extract_roi(frame, {**roi, "x": roi["x"] - origin[0], "y": roi["y"] - origin[1]})
+        if (reuse and last_ocr is not None and last_ocr[0] == segment and last_ocr[1] == roi
+                and not board_changed(last_ocr[2], board)):
+            # El marcador no ha cambiado desde la última lectura: el OCR daría lo mismo.
+            text, conf = last_ocr[3], last_ocr[4]
+            reading = parse_board(text, conf, reader.min_confidence, tracker.current)
+        else:
+            reading, (text, conf) = reader.read(board, tracker.current, shear)
+            ocr_calls += 1
+            last_ocr = (segment, roi, board.copy(), text, conf) if (
+                reading is not None and conf >= REUSE_MIN_CONFIDENCE) else None
+        reading = repair_reading(reading, tracker.current)
         sample = Sample(time_s, reading, text, conf, roi, track_score)
         stats.samples += 1
         if reading is None:
@@ -677,10 +975,15 @@ def run(
         event = tracker.update(time_s, reading)
         if event:
             events.append(event)
-            if on_event:
-                on_event(event)
             line = (f"{format_time(event.time_s)}  {event.score[0]:>2} ({event.score[1]}) - "
                     f"({event.score[2]}) {event.score[3]:<2}  {event.event}")
+            if event.event == "irregular" and len(events) > 1 and fix_lost_digit(events):
+                logger.info("%s  (no es irregular: al marcador anterior le faltaba una cifra, se corrige)", line)
+                if on_rewrite:
+                    on_rewrite(events)
+                continue
+            if on_event:
+                on_event(event)
             if event.event == "irregular":
                 stats.irregular += 1
                 prev = events[-2].score if len(events) > 1 else None
@@ -689,6 +992,8 @@ def run(
                 logger.info(line)
     close_gap(time_s)
     logger.info("Resumen: %s", stats.summary())
+    logger.info("OCR en %d de %d lecturas (el resto, marcador sin cambios desde la anterior)",
+                ocr_calls, stats.samples)
     return events
 
 

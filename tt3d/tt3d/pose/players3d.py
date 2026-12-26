@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -126,18 +127,76 @@ def dominant_color(img, k2, sc) -> np.ndarray | None:
 
 
 # ----------------------------------------------------------------------------------------------- paso 1
-def detect_point(video, F0: int, n: int, models, cam, sides: dict, s: float, min_h: int = 60) -> dict:
-    """Personas y pose de cuerpo entero de los candidatos que pisan la pista en F0 … F0+n−1."""
+NEAR, FAR_STEP, BOX_STEP = (26, 16), 6, 3  # fotogramas antes y después de un golpe; paso lejos de ellos; paso de las cajas
+
+
+def frames_to_look(S: dict) -> np.ndarray:
+    """Fotogramas del punto en los que se mira a los jugadores: todos cerca de cada golpe (lo que necesitan derecha/revés y
+    la pala) y uno de cada ``FAR_STEP`` en el resto, que ``lift_track`` interpola."""
+    look = np.zeros(S["n"], bool)
+    look[::FAR_STEP] = True
+    look[-1:] = True
+    for e in S.get("event_list") or []:
+        if e.get("label", "").startswith("Golpe"):
+            look[max(0, e["f"] - NEAR[0]):e["f"] + NEAR[1] + 1] = True
+    return look
+
+
+def between(a: np.ndarray, b: np.ndarray, w: float) -> np.ndarray:
+    """Cajas a una fracción ``w`` del camino entre dos detecciones: las de la misma persona se interpolan; las que solo están en
+    una, valen en su mitad."""
+    a, b = (np.asarray(q, float)[:, :4] if len(q) else np.zeros((0, 4)) for q in (a, b))
+    if len(a) and len(b):
+        lt, rb = np.maximum(a[:, None, :2], b[None, :, :2]), np.minimum(a[:, None, 2:], b[None, :, 2:])
+        inter = np.prod(np.maximum(rb - lt, 0), 2)
+        iou = inter / (np.prod(a[:, 2:] - a[:, :2], 1)[:, None] + np.prod(b[:, 2:] - b[:, :2], 1)[None] - inter)
+    else:
+        iou = np.zeros((len(a), len(b)))
+    out, ua, ub = [], set(), set()
+    for i, j in sorted(np.argwhere(iou > 0.3).tolist(), key=lambda q: -iou[q[0], q[1]]):
+        if i not in ua and j not in ub:
+            ua.add(i), ub.add(j)
+            out.append((1 - w) * a[i] + w * b[j])
+    out += [a[i] for i in range(len(a)) if i not in ua and w <= 0.5] + [b[j] for j in range(len(b)) if j not in ub and w > 0.5]
+    return np.array(out).reshape(-1, 4)
+
+
+def _watch(cap, look: np.ndarray, det):
+    """(t, imagen, cajas) de los fotogramas de ``look``. En los tramos seguidos las personas se buscan cada ``BOX_STEP``."""
+    wait, last = [], None  # fotogramas a la espera de la siguiente detección; última detección (t, cajas)
+    for t in range(len(look)):
+        if not look[t]:
+            for q, im in wait:
+                yield q, im, det(im)
+            wait, last = [], None
+            if not cap.grab():
+                return
+            continue
+        ok, img = cap.read()
+        if not ok:
+            break
+        if last is not None and t - last[0] < BOX_STEP:
+            wait.append((t, img))
+            continue
+        boxes = det(img)
+        for q, im in wait:
+            yield q, im, between(last[1], boxes, (q - last[0]) / (t - last[0]))
+        wait, last = [], (t, boxes)
+        yield t, img, boxes
+    for q, im in wait:
+        yield q, im, det(im)
+
+
+def detect_point(video, F0: int, n: int, models, cam, sides: dict, s: float, min_h: int = 60, look=None) -> dict:
+    """Personas y pose de cuerpo entero de los candidatos que pisan la pista en F0 … F0+n−1. ``look``: en qué fotogramas se
+    mira (``frames_to_look``); sin él, en todos."""
+    look = np.ones(n, bool) if look is None else np.asarray(look, bool)
     det, pose = models
     cap = cv2.VideoCapture(str(video))
     cap.set(cv2.CAP_PROP_POS_FRAMES, F0)
     H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     rows = []  # (t, box(5), k2(133,2), kz(133), sc(133), floor x, z, apariencia, color)
-    for t in range(n):
-        ok, img = cap.read()
-        if not ok:
-            break
-        boxes = det(img)
+    for t, img, boxes in _watch(cap, look, det):
         cand = []
         for b in boxes:
             if b[3] - b[1] < min_h:
@@ -157,7 +216,7 @@ def detect_point(video, F0: int, n: int, models, cam, sides: dict, s: float, min
     cap.release()
     A = 2 * _HB * _SB * _VB
     return dict(
-        n=n, H=H,
+        n=n, H=H, look=look,
         t=np.array([r[0] for r in rows], np.int32),
         box=np.array([r[1] for r in rows], np.float32).reshape(-1, 4),
         k2=np.array([r[2] for r in rows], np.float32).reshape(-1, 133, 2),
@@ -171,12 +230,50 @@ def detect_point(video, F0: int, n: int, models, cam, sides: dict, s: float, min
 
 
 # ----------------------------------------------------------------------------------------------- paso 2
-def select_side(D: dict, side: float, miss: float = 2.5, out: float = 6.0, step: float = 0.25) -> np.ndarray:
-    """Viterbi: índice del candidato elegido para un lado en cada fotograma (−1 = nadie)."""
-    n, t = D["n"], D["t"]
-    by_t = [np.nonzero(t == i)[0] for i in range(n)]
+def _hips(D: dict) -> np.ndarray:
+    return (D["k2"][:, 11] + D["k2"][:, 12]) / 2
+
+
+def seated_spots(points: list, radius: float = 0.03, stay: float = 0.6, share: float = 0.5) -> np.ndarray:
+    """Sitios de la imagen (cadera, en alturas de imagen) donde hay alguien quieto casi todo el partido: el árbitro
+    o el público, nunca un jugador. ``points``: [(n, t, caderas)], con n = fotogramas mirados. Un sitio cuenta si está ocupado al menos ``stay``
+    del tiempo en al menos ``share`` de los puntos."""
+    points = [p for p in points if len(p[1])]
+    if len(points) < 6:
+        return np.zeros((0, 2))
+    # propuestas: en cada punto, la cadera más repetida de cada zona de la imagen
+    cand = np.concatenate([h[np.unique(np.round(h / (2 * radius)), axis=0, return_index=True)[1]] for _, _, h in points])
+    cand = cand[np.unique(np.round(cand / radius), axis=0, return_index=True)[1]]
+    busy = np.zeros((len(points), len(cand)))
+    for i, (n, t, h) in enumerate(points):
+        near = np.linalg.norm(h[:, None] - cand[None], axis=2) < radius
+        for j in np.flatnonzero(near.sum(0) >= stay * n):
+            busy[i, j] = len(np.unique(t[near[:, j]])) / n
+    return cand[(busy >= stay).mean(0) >= share]
+
+
+@lru_cache(4)
+def _match_spots(run_dir: str) -> np.ndarray:
+    pts = []
+    for f in sorted(Path(run_dir).glob("points/*/players.npz")):
+        with np.load(f) as z:
+            pts.append((int(z["look"].sum()) if "look" in z else int(z["n"]), z["t"], _hips({"k2": z["k2"]}) / int(z["H"])))
+    return seated_spots(pts)
+
+
+def select_side(D: dict, side: float, miss: float = 2.5, out: float = 6.0, step: float = 0.25, spots=None) -> np.ndarray:
+    """Viterbi: índice del candidato elegido para un lado en cada fotograma (−1 = nadie). ``spots``: sitios de quien
+    está sentado todo el partido (``seated_spots``)."""
+    t = D["t"]
+    seen = np.flatnonzero(D["look"]) if "look" in D else np.arange(D["n"])  # en los demás no se ha mirado: se quedan en −1
+    n, gaps = len(seen), np.diff(seen)
+    by_t = [np.nonzero(t == i)[0] for i in seen]
     states = [np.concatenate([[-1], c]) for c in by_t]
-    fl, box = D["floor"], D["box"]
+    fl, box, hip = D["floor"], D["box"], _hips(D)
+    tall = np.maximum(box[:, 3] - box[:, 1], 20.0)
+    seated = np.zeros(len(t), bool)
+    if spots is not None and len(spots) and len(t):
+        seated = (np.linalg.norm(hip[:, None] / D["H"] - spots[None], axis=2) < 0.03).any(1)
 
     def unary(i):
         if i < 0:
@@ -184,19 +281,20 @@ def select_side(D: dict, side: float, miss: float = 2.5, out: float = 6.0, step:
         x, z = fl[i]
         h = box[i, 3] - box[i, 1]
         u = 0.0 if in_court(x, z, side) else (1.5 if in_court(x, z, side, margin=0.4) else out)
-        return u + 40.0 / max(h, 20.0) - float(np.mean(D["sc"][i, :17]))
+        return u + (out if seated[i] else 0.0) + 40.0 / max(h, 20.0) - float(np.mean(D["sc"][i, :17]))
 
-    def pair(a, b):
+    def pair(a, b, gap):
         if a < 0 or b < 0:
             return 0.0 if a == b else 0.8
-        d = float(np.hypot(*(fl[a] - fl[b])))
-        return min((d / step) ** 2, 12.0)
+        # si no se le ven los pies, su sitio en el suelo salta aunque no se mueva: entonces vale lo que se mueve en la imagen
+        d = min(float(np.hypot(*(fl[a] - fl[b]))), 2.0 * float(np.hypot(*(hip[a] - hip[b]))) / min(tall[a], tall[b]))
+        return min((d / (step * gap)) ** 2, 12.0)
 
     cost = np.array([unary(i) for i in states[0]])
     back = []
     for f in range(1, n):
         S0, S1 = states[f - 1], states[f]
-        C = np.array([[cost[a] + pair(sa, sb) for a, sa in enumerate(S0)] for sb in S1])
+        C = np.array([[cost[a] + pair(sa, sb, gaps[f - 1]) for a, sa in enumerate(S0)] for sb in S1])
         arg = C.argmin(1)
         back.append(arg)
         cost = C[np.arange(len(S1)), arg] + np.array([unary(i) for i in S1])
@@ -205,7 +303,9 @@ def select_side(D: dict, side: float, miss: float = 2.5, out: float = 6.0, step:
     for f in range(n - 1, 0, -1):
         k = int(back[f - 1][k])
         path.append(int(states[f - 1][k]))
-    return np.array(path[::-1], np.int64)
+    out = np.full(D["n"], -1, np.int64)
+    out[seen] = path[::-1]
+    return out
 
 
 # ----------------------------------------------------------------------------------------------- paso 3
@@ -369,7 +469,7 @@ def _point_job(args):
     global _MODELS
     if _MODELS is None:
         _MODELS = load_models(device)
-    D = detect_point(video, S["frame0"], S["n"], _MODELS, cam, sides, s)
+    D = detect_point(video, S["frame0"], S["n"], _MODELS, cam, sides, s, look=frames_to_look(S))
     np.savez_compressed(d / "players.npz", **D)
     return pid, round(time.time() - t0, 1), int(len(D["t"]))
 
@@ -382,7 +482,8 @@ def tracks_for_point(run_dir, pid, cam, s) -> dict:
     D = dict(np.load(Path(run_dir) / "points" / str(pid) / "players.npz"))
     D["n"], D["H"] = int(D["n"]), int(D["H"])
     sides = table_sides(cam)
-    return D, {k: select_side(D, v) for k, v in sides.items()}
+    spots = _match_spots(str(run_dir))
+    return D, {k: select_side(D, v, spots=spots) for k, v in sides.items()}
 
 
 # ----------------------------------------------------------------------------------------------- paso 4
@@ -395,48 +496,65 @@ def _track_app(D, idx):
     return (A.mean(0) if len(A) else None), (np.median(C, 0) if len(C) else None), len(A)
 
 
-def _bhat(a, b):
-    """Distancia de Bhattacharyya media entre los dos histogramas (torso, pantalón)."""
-    h = len(a) // 2
-    return float(np.mean([1 - np.sum(np.sqrt(a[i:i + h] * b[i:i + h])) for i in (0, h)]))
+def _bhat_all(H: np.ndarray) -> np.ndarray:
+    """Distancia de Bhattacharyya entre todos los puntos (torso y pantalón, a medias)."""
+    r, h = np.sqrt(H), H.shape[1] // 2
+    return 1 - (r[:, :h] @ r[:, :h].T + r[:, h:] @ r[:, h:].T) / 2
 
 
-def assign_identities(apps: dict, games: dict | None = None, iters: int = 10) -> tuple[dict, dict]:
-    """apps: {pid: {"izq": hist, "der": hist}} → ({pid: swap 0/1}, info).
-    swap 0: el jugador A está a la izquierda en ese punto. A es el de la izquierda en el primer punto."""
+def assign_identities(apps: dict, games: dict | None = None, min_ratio: float = 2.0) -> tuple[dict, dict]:
+    """apps: {pid: {"izq": hist, "der": hist}} → ({pid: swap 0/1}, {pid: margen}).
+    swap 0: el jugador A está a la izquierda en ese punto. A es el de la izquierda en el primer punto.
+
+    Cada lado se compara solo consigo mismo a lo largo del partido: con la cámara en un extremo, el de cerca y el de
+    lejos se ven tan distintos (luz, tamaño, piernas tapadas) que comparar un lado con el otro no dice quién es quién.
+    Los puntos se parten en dos grupos (antes y después de cambiar de lado); si no están bien separados, no hubo cambio."""
     pids = sorted(p for p, v in apps.items() if v.get("izq") is not None and v.get("der") is not None)
     if not pids:
         return {}, {}
-    p0 = pids[0]
-    A, B = apps[p0]["izq"].copy(), apps[p0]["der"].copy()
-    swap = {}
-    for _ in range(iters):
-        margin = {}
-        for p in pids:
-            L, Rr = apps[p]["izq"], apps[p]["der"]
-            margin[p] = (_bhat(L, B) + _bhat(Rr, A)) - (_bhat(L, A) + _bhat(Rr, B))  # > 0: A a la izquierda
-        # refuerzo por juego: dentro de un juego los lados no cambian (salvo el decisivo, a mitad)
-        new = {}
-        for p in pids:
-            m = margin[p]
-            if games and games.get(p) is not None:
-                same = [q for q in pids if games.get(q) == games[p]]
-                g = float(np.sum([margin[q] for q in same]))
-                if abs(m) < 0.05 or np.sign(m) == np.sign(g):
-                    m = g if abs(m) < 0.05 else m
-            new[p] = 0 if m >= 0 else 1
-        new[p0] = 0
-        if new == swap:
-            break
-        swap = new
-        LA = [apps[p]["izq" if swap[p] == 0 else "der"] for p in pids]
-        LB = [apps[p]["der" if swap[p] == 0 else "izq"] for p in pids]
-        A, B = np.mean(LA, 0), np.mean(LB, 0)
-    info = {p: round(float(margin[p]), 3) for p in pids}
-    return swap, info
+    S = sum(_bhat_all(np.array([apps[p][s] for p in pids])) for s in SIDES) / 2
+    n = len(pids)
+    group = np.zeros(n, int)
+    margin = np.zeros(n)
+    if n > 2:
+        J = np.eye(n) - 1 / n
+        v = np.linalg.eigh(J @ -S @ J)[1][:, -1]
+        g = (v * (1 if v[0] >= 0 else -1) < 0).astype(int)
+        same = g[:, None] == g[None]
+        off = ~np.eye(n, dtype=bool)
+        if g.any() and (same & off).any() and S[~same].mean() > min_ratio * S[same & off].mean():
+            group = g
+            margin = np.array([S[i, g != g[i]].mean() - S[i, (g == g[i])].mean() for i in range(n)])
+    swap = {p: int(k) for p, k in zip(pids, group)}
+    # refuerzo por juego: dentro de un juego los lados no cambian (salvo el decisivo, a mitad); un punto poco claro
+    # sigue a sus vecinos del mismo juego
+    clear = {p: m >= 0.3 * np.median(margin) for p, m in zip(pids, margin)}
+    for p in apps:
+        if clear.get(p):
+            continue
+        near = sorted((q for q in pids if clear[q] and (not games or games.get(q) == games.get(p))), key=lambda q: abs(q - p))[:3]
+        if near:
+            swap[p] = int(2 * sum(swap[q] for q in near) > len(near))
+    return swap, {p: round(float(m), 3) for p, m in zip(pids, margin)}
 
 
 # ----------------------------------------------------------------------------------------------- todo
+def hand_votes(D: dict, idx: np.ndarray, S: dict, cam, s: float) -> tuple[int, int]:
+    """Votos (izquierda, derecha) de la mano de la pala: en los golpes, la muñeca más cercana a la bola en la imagen.
+    Solo en los golpes y sin la profundidad: el resto del tiempo la bola pasa cerca de cualquiera de las dos."""
+    ball, votes = S.get("ball") or [], [0, 0]
+    hits = [e["f"] for e in S.get("event_list") or [] if e.get("label", "").startswith("Golpe")]
+    for f in sorted({f + d for f in hits for d in range(-2, 3)}):
+        if not 0 <= f < min(len(ball), len(idx)) or ball[f] is None or idx[f] < 0:
+            continue
+        i = idx[f]
+        u = cam.project(np.asarray([ball[f]], float) / 1000)[0] / s
+        left, right = np.linalg.norm(D["k2"][i][[9, 10]] - u, axis=1) / max(D["box"][i][3] - D["box"][i][1], 20.0)
+        if min(left, right) < 0.3:
+            votes[int(right < left)] += 1
+    return votes[0], votes[1]
+
+
 def estimate_floor(strokes_: list, cam) -> tuple[float, dict]:
     """Suelo efectivo a partir de los golpes: en el contacto la mano y la bola están a la misma distancia de la
     cámara. Si la bola queda k veces más lejos (mediana), los jugadores están k veces demasiado cerca: llevarlos a
@@ -555,16 +673,8 @@ def _run(cfg, run_dir, points, workers, device, redetect, floor_y, log) -> dict:
             c = cols[pid][side]
             if c is not None:
                 (colA if k == "A" else colB).append(c)
-            # mano de la pala: la muñeca más cercana a la bola cuando la bola pasa junto al jugador
-            ball = S.get("ball") or []
-            for f, q in enumerate(P):
-                b = ball[f] if f < len(ball) else None
-                if q is None or b is None:
-                    continue
-                b = np.asarray(b, float) / 1000
-                dl, dr = np.linalg.norm(q[9] - b), np.linalg.norm(q[10] - b)
-                if min(dl, dr) < 0.6:
-                    hand[k][0 if dl < dr else 1] += 1
+            votes = hand_votes(D, ix, S, cam, s)
+            hand[k] = [hand[k][0] + votes[0], hand[k][1] + votes[1]]
         S["players"] = players
         S["player_side"] = side_of
         S["feet_hidden"] = feet_hidden
@@ -580,12 +690,14 @@ def _run(cfg, run_dir, points, workers, device, redetect, floor_y, log) -> dict:
         pinfo[k] = dict(name=nm, color=_display_color(c), shirt="#%02x%02x%02x" % tuple(int(v) for v in np.clip(c, 0, 255)),
                         hand="R" if hand[k][1] >= hand[k][0] else "L", hand_votes=hand[k])
     from .paddle import paddle_track, reach_ball, strokes
+    from .stroke_side import classify
     from .feet import fix_arms, ground_depth, limb_lengths, plant_feet, ray_limbs
     # estatura de cada jugador (de pie, con la pose de la primera pasada) → longitudes de brazos y piernas
     h0 = standing_heights(run_dir, ids)
     seg = {k: limb_lengths(h0.get(k, {}).get("height_m", 1.75)) for k in pinfo}
     hands = {k: v["hand"] for k, v in pinfo.items()}
     all_strokes = []
+    sides = classify(run_dir, tracks, {i: json.loads((run_dir / "points" / str(i) / "scene.json").read_text()) for i in ids}, hands, cam)
     for pid in ids:
         p = run_dir / "points" / str(pid)
         S = json.loads((p / "scene.json").read_text())
@@ -608,6 +720,11 @@ def _run(cfg, run_dir, points, workers, device, redetect, floor_y, log) -> dict:
                                            None if hid is None else np.asarray(hid, bool), seg[k], cam.center)
             pl[k], _ = fix_arms(pl[k], seg[k])
         st = strokes(S, pl, hands, cam, img_scale=s)
+        S.pop("stroke_side", None)
+        if pid in sides:  # derecha o revés: la red del esqueleto en vez de la regla geométrica (ver ``stroke_side``)
+            S["stroke_side"] = {k: {str(f): v[0] for f, v in fs.items()} for k, fs in sides[pid].items()}
+            for x in st:
+                x["kind"] = sides[pid].get(x["who"], {}).get(x["f"], (None, x["kind"]))[1]
         S["strokes"] = st
         ball = S.get("ball") or []
         pads = {}

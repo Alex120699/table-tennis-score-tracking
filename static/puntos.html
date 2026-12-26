@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puntos y sonido · Spinline</title>
+<style>
+:root { color-scheme: dark; --bg:#111110; --card:#1a1a19; --soft:#232321; --line:#33322f; --text:#f0efec; --dim:#c3c2b7;
+  --muted:#8f8e86; --accent:#3987e5; --ball:#ff8a3d; --voice:#4fb7c9; --point:#4cb26a; --doubt:#e2b33c; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,"Segoe UI",sans-serif; }
+header { display:flex; gap:12px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-wrap:wrap; }
+header a { color:var(--text); font-weight:700; text-decoration:none; }
+main { max-width:1500px; margin:0 auto; padding:12px 16px 40px; }
+select, button { font:inherit; color:var(--text); background:var(--soft); border:1px solid var(--line); border-radius:6px; padding:5px 10px; }
+select { max-width:min(560px,100%); }
+button { cursor:pointer; } button:hover { border-color:var(--muted); }
+button.on { background:var(--accent); border-color:var(--accent); }
+button:focus-visible, select:focus-visible, canvas:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.top { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px; }
+video { width:100%; max-height:42vh; background:#000; border-radius:8px; display:block; }
+.side { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; font-size:14px; overflow:auto; max-height:42vh; }
+.side h2 { font-size:15px; margin:0 0 6px; } .side p { margin:0 0 8px; color:var(--dim); }
+.key { display:flex; gap:8px; margin:5px 0; color:var(--dim); } .key i { flex:none; width:14px; height:14px; border-radius:3px; margin-top:3px; }
+.bar { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:10px 0; } .bar .gap { width:12px; }
+.bar .now { font-variant-numeric:tabular-nums; min-width:150px; }
+#state { color:var(--muted); margin-left:auto; } #state.bad { color:#e66767; }
+canvas { display:block; width:100%; background:#0c0c0b; border:1px solid var(--line); touch-action:none; }
+#tl { height:372px; border-radius:8px 8px 0 0; cursor:grab; } #all { height:46px; border-top:0; border-radius:0 0 8px 8px; cursor:pointer; }
+kbd { background:var(--soft); border:1px solid var(--line); border-radius:4px; padding:0 5px; font:12px ui-monospace,monospace; }
+.help { color:var(--muted); font-size:13px; margin-top:8px; }
+#shirts label { display:inline-flex; gap:6px; align-items:center; } #shirts input { width:34px; height:28px; padding:2px; border:1px solid var(--line); border-radius:6px; background:var(--soft); cursor:pointer; }
+video.pick { cursor:crosshair; outline:2px solid var(--accent); }
+@media (max-width:900px) { .top { grid-template-columns:minmax(0,1fr); } .side { max-height:none; } #state { margin-left:0; } }
+</style>
+</head>
+<body>
+<header><a href="/">Spinline</a><span>Puntos y sonido</span><select id="match" aria-label="Partido"></select><span id="info" style="color:var(--muted)"></span><a id="final" href="/video" style="margin-left:auto;font-weight:400">Ver el vídeo final</a></header>
+<main>
+  <div class="top">
+    <video id="v" playsinline preload="auto"></video>
+    <div class="side">
+      <h2>Qué se ve en el sonido</h2>
+      <div class="key"><i style="background:var(--ball)"></i><span><b>Botes y golpes</b>: agudos y secos. En el espectrograma son rayas verticales finas.</span></div>
+      <div class="key"><i style="background:var(--voice)"></i><span><b>Voces y ambiente</b>: graves. En el espectrograma, manchas onduladas en la parte baja.</span></div>
+      <div class="key"><i style="background:#fff;width:3px;margin:3px 5px 0 6px"></i><span><b>Golpe seco detectado</b>: cuanto más alta la marca, más fuerte. Los aplausos también salen: van muy juntos y sin parar.</span></div>
+      <div class="key"><i style="background:var(--point)"></i><span><b>Punto</b>: lo que se queda en el vídeo.</span></div>
+      <div class="key"><i style="background:var(--doubt)"></i><span><b>Punto dudoso</b>: revísalo con más calma.</span></div>
+      <p style="margin-top:10px" id="stats"></p>
+    </div>
+  </div>
+  <div class="bar">
+    <button id="play">▶ Ver</button><button id="prev">◀ Punto</button><button id="next">Punto ▶</button>
+    <span class="now" id="now"></span>
+    <span>Velocidad</span><span id="rates"></span><span class="gap"></span>
+    <span>Ventana</span><span id="zooms"></span><span class="gap"></span>
+    <button id="skip" title="Salta de un punto al siguiente, como en el vídeo resumen">Solo puntos</button>
+    <span id="state"></span>
+  </div>
+  <canvas id="tl" tabindex="0" aria-label="Línea de tiempo del sonido y los puntos"></canvas>
+  <canvas id="all" aria-label="Partido entero"></canvas>
+  <div class="bar">
+    <button id="setA">Empieza aquí</button><button id="setB">Acaba aquí</button><button id="add">Añadir punto</button>
+    <button id="del">Borrar punto</button><button id="undo">Deshacer</button><span class="gap"></span>
+    <button id="ok">Revisado hasta aquí</button><span id="rev" style="color:var(--muted)"></span>
+  </div>
+  <div class="bar" id="shirts"></div>
+  <p class="help"><kbd>Espacio</kbd> ver o parar · <kbd>←</kbd> <kbd>→</kbd> medio segundo (con <kbd>Mayús</kbd>, un fotograma) · <kbd>↑</kbd> <kbd>↓</kbd> punto anterior o siguiente ·
+  <kbd>I</kbd> empieza aquí · <kbd>O</kbd> acaba aquí · <kbd>N</kbd> añadir · <kbd>Supr</kbd> borrar · <kbd>Ctrl</kbd>+<kbd>Z</kbd> deshacer · <kbd>R</kbd> revisado hasta aquí.
+  Arrastra los bordes de un punto para ajustarlo, o el fondo para moverte. Se guarda solo.</p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id), v = $("v"), tl = $("tl"), all = $("all");
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = { ball: css("--ball"), voice: css("--voice"), point: css("--point"), doubt: css("--doubt"), text: css("--text"), muted: css("--muted"), line: css("--line") };
+let id = 0, A = null, D = null, span = 10, sel = -1, tiles = [], undo = [], onlyPoints = false, saveTimer = 0, stopAt = null;
+const ROW = { points: [18, 44], levels: [50, 122], clicks: [128, 160], wave: [166, 222], spec: [228, 354] };
+const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+const dur = () => v.duration || (A ? A.n / 100 : 1);
+
+function size(c) {
+  const r = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
+  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); return [g, w, h];
+}
+function tile(k) {
+  if (!tiles[k]) { const im = new Image(); im.src = `/api/rally/${id}/spec_${k}.png`; tiles[k] = im; }
+  return tiles[k];
+}
+const max = (a, i, j) => { let m = 0; for (let k = Math.max(0, i); k < Math.min(a.length, Math.max(j, i + 1)); k++) if (a[k] > m) m = a[k]; return m; };
+function smooth(a) {  // media de 90 ms, para leer la tendencia y no cada temblor
+  const out = new Float32Array(a.length); let s = 0;
+  for (let i = 0; i < a.length + 4; i++) { s += a[i] || 0; if (i >= 9) s -= a[i - 9]; if (i >= 4) out[i - 4] = s / 9; }
+  return out;
+}
+const view = () => { const t = drag && drag.kind === "edge" ? drag.view : v.currentTime; return [t - span / 2, t + span / 2]; };
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!D) return;
+  const [g, w] = size(tl), [t0] = view(), k = w / span, X = (t) => (t - t0) * k;
+  g.font = "11px system-ui"; g.textBaseline = "alphabetic";
+  const step = [.5, 1, 2, 5, 10, 30].find((s) => s * k > 60) || 60;
+  for (let t = Math.ceil(Math.max(0, t0) / step) * step; t < t0 + span; t += step) {
+    g.fillStyle = C.line; g.fillRect(X(t), 14, 1, 345); g.fillStyle = C.muted; g.fillText(fmt(t), X(t) + 3, 11);
+  }
+  // puntos
+  D.cuts.forEach((c, i) => {
+    if (c.end < t0 || c.start > t0 + span) return;
+    const a = X(c.start), b = X(c.end), col = c.doubt ? C.doubt : C.point;
+    g.globalAlpha = .1; g.fillStyle = col; g.fillRect(a, ROW.points[1], b - a, 312);
+    g.globalAlpha = i === sel ? 1 : .6; g.fillRect(a, ROW.points[0], b - a, 26); g.globalAlpha = 1;
+    g.fillRect(a, ROW.points[0], 2, 338); g.fillRect(b - 2, ROW.points[0], 2, 338);
+    g.fillStyle = "#0c0c0b"; g.font = "600 12px system-ui"; if (b - a > 60) g.fillText(`Punto ${i + 1} · ${(c.end - c.start).toFixed(1)} s`, Math.max(a, 0) + 8, 35);
+    g.font = "11px system-ui";
+  });
+  D.scores.forEach((s) => {
+    const x = X(s.t); if (x < -60 || x > w) return;
+    g.fillStyle = C.accent || "#3987e5"; g.fillStyle = "#6fa8ee"; g.fillRect(x, 16, 1.5, 30); g.fillText(`marcador ${s.points.join("-")}`, x + 4, 28);
+  });
+  const label = (text, y, col) => { g.fillStyle = "#0c0c0bcc"; g.fillRect(0, y - 10, g.measureText(text).width + 10, 14); g.fillStyle = col; g.fillText(text, 5, y + 1); };
+  if (!A) { g.fillStyle = C.muted; g.font = "14px system-ui"; g.fillText("Este partido no tiene sonido en el PC: el vídeo se descargó sin él.", 16, 150); }
+  else {
+    const line = (a, row, col) => {
+      const [y0, y1] = row; g.beginPath();
+      for (let x = 0; x <= w; x += 1) { const i = Math.round((t0 + x / k) * 100); if (i >= 0 && i < a.length) g.lineTo(x, y1 - max(a, i, i + Math.ceil(100 / k)) / 100 * (y1 - y0)); }
+      g.strokeStyle = col; g.lineWidth = 1.6; g.stroke();
+    };
+    line(A.voiceS, ROW.levels, C.voice); line(A.ballS, ROW.levels, C.ball);
+    g.fillStyle = "#fff";
+    for (const [t, s] of A.clicks) if (t > t0 && t < t0 + span) { const h = Math.min(1, s / 5) * 30 + 2; g.fillRect(X(t) - 1, ROW.clicks[1] - h, 2, h); }
+    const mid = (ROW.wave[0] + ROW.wave[1]) / 2; g.fillStyle = "#b9b7ac";
+    for (let x = 0; x < w; x++) { const i = Math.round((t0 + x / k) * 100); if (i < 0 || i >= A.n) continue; const h = Math.max(.5, max(A.wave, i, i + Math.ceil(100 / k)) / 100 * 28); g.fillRect(x, mid - h, 1, h * 2); }
+    for (let q = Math.max(0, Math.floor(t0 / A.tile_s)); q * A.tile_s < Math.min(t0 + span, A.n / 100); q++) {
+      const im = tile(q); if (im.complete && im.naturalWidth) g.drawImage(im, X(q * A.tile_s), ROW.spec[0], A.tile_s * k, 126);
+    }
+    label("nivel: voces y ambiente", 60, C.voice); label("nivel: botes y golpes", 75, C.ball); label("golpes secos", 138, "#fff"); label("onda", 176, "#b9b7ac");
+    for (const f of [10000, 3000, 1000, 300]) label(f >= 1000 ? `${f / 1000} kHz` : `${f} Hz`, ROW.spec[0] + 126 * (1 - Math.log(f / A.f_min) / Math.log(A.f_max / A.f_min)) + 4, "#fff");
+  }
+  g.fillStyle = "#e5283f"; g.fillRect(X(v.currentTime) - 1, 0, 2, 372);
+  // partido entero
+  const [o, W] = size(all), z = W / dur();
+  if (A) { o.fillStyle = C.ball; o.globalAlpha = .7; for (let x = 0; x < W; x++) { const h = A.ballMin[Math.floor(x / z)] / 100 * 22 || 0; o.fillRect(x, 24 - h, 1, h); } o.globalAlpha = 1; }
+  D.cuts.forEach((c, i) => { o.fillStyle = i === sel ? "#fff" : c.doubt ? C.doubt : C.point; o.fillRect(c.start * z, 27, Math.max(1, (c.end - c.start) * z), 12); });
+  o.fillStyle = "#3987e5"; o.fillRect(0, 42, D.reviewed_to * z, 3);
+  o.fillStyle = "#ffffff22"; o.fillRect(t0 * z, 0, span * z, 46); o.fillStyle = "#e5283f"; o.fillRect(v.currentTime * z, 0, 2, 46);
+  $("now").textContent = `${fmt(v.currentTime)} / ${fmt(dur())}`;
+  if (!v.paused) {
+    const here = D.cuts.findIndex((c) => v.currentTime >= c.start && v.currentTime < c.end);
+    if (here >= 0) sel = here;
+    else if (onlyPoints) { const n = D.cuts.find((c) => c.start > v.currentTime); if (n) v.currentTime = n.start; else v.pause(); }
+  }
+  $("play").textContent = v.paused ? "▶ Ver" : "❚❚ Parar";
+}
+
+// ---------------------------------------------------------------- edición
+function snap() { undo.push(JSON.stringify({ cuts: D.cuts, reviewed_to: D.reviewed_to })); if (undo.length > 200) undo.shift(); }
+function changed() {
+  const s = D.cuts[sel]; D.cuts.sort((a, b) => a.start - b.start); sel = s ? D.cuts.indexOf(s) : -1; stats();
+  $("state").textContent = "Guardando…"; $("state").className = ""; clearTimeout(saveTimer); saveTimer = setTimeout(save, 500);
+}
+async function save() {
+  clearTimeout(saveTimer); saveTimer = 0;
+  try {
+    const r = await fetch(`/api/rally/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cuts: D.cuts, reviewed_to: D.reviewed_to, pred_version: D.pred_version || 0 }) });
+    if (!r.ok) throw Error((await r.json()).error || r.status);
+    $("state").textContent = "Guardado";
+  } catch (e) { $("state").textContent = `No se ha guardado: ${e.message}`; $("state").className = "bad"; }
+}
+function stats() {
+  const s = D.cuts.reduce((a, c) => a + c.end - c.start, 0);
+  $("stats").textContent = `${D.cuts.length} puntos, ${(s / 60).toFixed(1)} min de juego en ${(dur() / 60).toFixed(1)} min de vídeo.`;
+  $("rev").textContent = D.reviewed_to ? `Revisado hasta ${fmt(D.reviewed_to)} (${Math.round(D.reviewed_to / dur() * 100)} %)` : "Sin revisar";
+}
+function near() {  // el punto en el que estás, o el elegido
+  const t = v.currentTime, i = D.cuts.findIndex((c) => t >= c.start - .01 && t <= c.end + .01);
+  return i >= 0 ? i : sel;
+}
+function setEdge(side) {
+  const i = near(), c = D.cuts[i], t = v.currentTime; if (!c) return;
+  if (side === "start" ? t >= c.end - .2 : t <= c.start + .2) return;
+  snap(); sel = i; c[side] = +t.toFixed(2); c.doubt = false; c.touched = true; changed();
+}
+const act = {
+  setA: () => setEdge("start"), setB: () => setEdge("end"),
+  add() { snap(); const t = v.currentTime, c = { start: +t.toFixed(2), end: +Math.min(dur(), t + 4).toFixed(2), doubt: false, touched: true }; D.cuts.push(c); sel = D.cuts.length - 1; changed(); },
+  del() { const i = near(); if (!D.cuts[i]) return; snap(); D.cuts.splice(i, 1); sel = -1; changed(); },
+  undo() { if (!undo.length) return; Object.assign(D, JSON.parse(undo.pop())); sel = -1; changed(); },
+  ok() { snap(); D.reviewed_to = +v.currentTime.toFixed(2); D.cuts.forEach((c) => { if (c.end <= D.reviewed_to) c.doubt = false; }); changed(); },
+  play: () => (v.paused ? v.play() : v.pause()),
+  go(d) {
+    const t = v.currentTime, i = d > 0 ? D.cuts.findIndex((c) => c.start > t + .05) : D.cuts.findLastIndex((c) => c.start < t - .7);
+    if (i >= 0) { sel = i; v.currentTime = D.cuts[i].start; }
+  },
+};
+for (const b of ["setA", "setB", "add", "del", "undo", "ok", "play"]) $(b).onclick = act[b];
+$("prev").onclick = () => act.go(-1); $("next").onclick = () => act.go(1);
+$("skip").onclick = () => { onlyPoints = !onlyPoints; $("skip").classList.toggle("on", onlyPoints); $("skip").setAttribute("aria-pressed", onlyPoints); };
+function choices(box, values, current, text, set) {
+  for (const x of values) { const b = document.createElement("button"); b.textContent = text(x); b.style.marginLeft = "4px"; b.classList.toggle("on", x === current);
+    b.onclick = () => { set(x); for (const o of $(box).children) o.classList.toggle("on", o === b); }; $(box).append(b); }
+}
+choices("rates", [.25, .5, 1, 2], 1, (x) => `${x}×`.replace(".", ","), (x) => (v.playbackRate = x));
+choices("zooms", [3, 10, 30], 10, (x) => `${x} s`, (x) => (span = x));
+
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || !D) return;
+  const key = e.key.toLowerCase(), move = (d) => (v.currentTime = Math.max(0, v.currentTime + d));
+  const map = { " ": act.play, arrowleft: () => move(e.shiftKey ? -1 / 30 : -.5), arrowright: () => move(e.shiftKey ? 1 / 30 : .5), arrowup: () => act.go(-1), arrowdown: () => act.go(1),
+    i: act.setA, o: act.setB, n: act.add, delete: act.del, r: act.ok };
+  if (e.ctrlKey || e.metaKey) { if (key === "z") { e.preventDefault(); act.undo(); } return; }
+  if (map[key]) { e.preventDefault(); map[key](); }
+});
+
+// ---------------------------------------------------------------- camisetas
+let picking = -1;
+function shirts() {
+  const box = $("shirts"); box.replaceChildren(document.createTextNode("Camisetas en el marcador:"));
+  D.players.forEach((name, i) => {
+    const l = document.createElement("label"), c = document.createElement("input"), b = document.createElement("button");
+    c.type = "color"; c.value = D.shirts[i] || "#888888"; c.onchange = () => setShirt(i, c.value); l.append(c, name);
+    b.textContent = picking === i ? "Haz clic en su camiseta…" : "Coger del vídeo"; b.classList.toggle("on", picking === i);
+    b.onclick = () => { picking = picking === i ? -1 : i; v.pause(); v.classList.toggle("pick", picking >= 0); shirts(); };
+    box.append(l, b);
+  });
+}
+async function setShirt(i, color) {
+  D.shirts[i] = color; shirts();
+  const r = await fetch(`/api/rally/${id}/shirts`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(D.shirts) }).catch(() => null);
+  $("state").textContent = r && r.ok ? "Guardado" : "No se ha guardado el color"; $("state").className = r && r.ok ? "" : "bad";
+}
+v.onclick = (e) => {
+  if (picking < 0) return;
+  const r = v.getBoundingClientRect(), s = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);  // el vídeo va centrado con bandas
+  const x = (e.clientX - r.left - (r.width - v.videoWidth * s) / 2) / s, y = (e.clientY - r.top - (r.height - v.videoHeight * s) / 2) / s;
+  if (x < 0 || y < 0 || x >= v.videoWidth || y >= v.videoHeight) return;
+  const c = document.createElement("canvas"); c.width = c.height = 3; const g = c.getContext("2d"); g.drawImage(v, x - 1, y - 1, 3, 3, 0, 0, 3, 3);
+  const p = g.getImageData(0, 0, 3, 3).data, m = [0, 1, 2].map((k) => { let t = 0; for (let j = k; j < 36; j += 4) t += p[j]; return Math.round(t / 9); });
+  const i = picking; picking = -1; v.classList.remove("pick"); setShirt(i, "#" + m.map((q) => q.toString(16).padStart(2, "0")).join(""));
+};
+
+let drag = null;
+const at = (e, c) => e.clientX - c.getBoundingClientRect().left;
+function edge(e) {
+  const [t0] = view(), k = tl.clientWidth / span, x = at(e, tl); let best = null, d0 = 7;
+  D.cuts.forEach((c, i) => ["start", "end"].forEach((s) => { const d = Math.abs((c[s] - t0) * k - x); if (d < d0) { d0 = d; best = [i, s]; } }));
+  return best;
+}
+tl.onpointerdown = (e) => {
+  if (!D) return; tl.setPointerCapture(e.pointerId); const hit = edge(e);
+  if (hit) { snap(); v.pause(); sel = hit[0]; drag = { kind: "edge", cut: D.cuts[hit[0]], side: hit[1], view: v.currentTime, moved: false }; }
+  else drag = { kind: "pan", x: at(e, tl), t: v.currentTime, moved: false };
+};
+tl.onpointermove = (e) => {
+  if (!D) return;
+  if (!drag) { tl.style.cursor = edge(e) ? "ew-resize" : "grab"; return; }
+  const x = at(e, tl), k = tl.clientWidth / span; 
+  if (drag.kind === "edge") {
+    const c = drag.cut, t = Math.min(dur(), Math.max(0, drag.view - span / 2 + x / k));
+    c[drag.side] = +(drag.side === "start" ? Math.min(t, c.end - .2) : Math.max(t, c.start + .2)).toFixed(2); drag.moved = true; v.currentTime = c[drag.side];
+  } else if (Math.abs(x - drag.x) > 4 || drag.moved) { drag.moved = true; v.currentTime = Math.min(dur(), Math.max(0, drag.t - (x - drag.x) / k)); }
+};
+tl.onpointerup = (e) => {
+  if (!drag) return; const d = drag; drag = null;
+  if (d.kind === "edge") { if (d.moved) { d.cut.doubt = false; d.cut.touched = true; sel = D.cuts.indexOf(d.cut); changed(); } else undo.pop(); }
+  else if (!d.moved) { const t = v.currentTime - span / 2 + at(e, tl) / (tl.clientWidth / span); sel = D.cuts.findIndex((c) => t >= c.start && t <= c.end); v.currentTime = Math.max(0, t); }
+};
+tl.onpointercancel = () => (drag = null);
+all.onpointerdown = all.onpointermove = (e) => { if (D && e.buttons) v.currentTime = Math.max(0, at(e, all) / all.clientWidth * dur()); };
+
+async function load(mid) {
+  if (saveTimer) await save();
+  v.pause(); D = A = null; id = mid; tiles = []; undo = []; sel = -1; $("state").textContent = "";
+  const m = list.find((x) => x.id === mid); history.replaceState(null, "", `#${mid}`);
+  v.src = `/api/rally/${mid}/video.mp4`;
+  const [d, a] = await Promise.all([fetch(`/api/rally/${mid}`).then((r) => r.json()), m.sound ? fetch(`/api/rally/${mid}/audio.json`).then((r) => r.json()) : null]);
+  if (id !== mid) return;
+  if (a) { a.voiceS = smooth(a.voice); a.ballS = smooth(a.ball); a.ballMin = []; for (let i = 0; i < a.n; i += 100) { let s = 0; for (let j = i; j < Math.min(a.n, i + 100); j++) s += a.ball[j]; a.ballMin.push(s / 100); } }
+  $("final").href = `/video#${id}`; A = a; D = d; picking = -1; v.classList.remove("pick"); stats(); shirts(); $("info").textContent = { red: "cortes propuestos por la red", resumen: "cortes del vídeo resumen", "a mano": "cortes corregidos por ti", ninguno: "todavía sin cortes" }[d.source] || "";
+  const start = d.reviewed_to || (d.cuts[0] ? Math.max(0, d.cuts[0].start - 1) : 0); v.currentTime = start;
+}
+v.onloadedmetadata = () => D && stats();
+let list = [];
+(async () => {
+  list = await fetch("/api/rally").then((r) => r.json());
+  if (!list.length) { $("info").textContent = "No hay vídeos preparados: ejecuta rally_proxy.py"; return; }
+  for (const m of list) { const o = new Option(`${m.title}${m.sound ? "" : " (sin sonido)"}`, m.id); $("match").add(o); }
+  const want = +location.hash.slice(1), first = list.find((m) => m.id === want) || list.find((m) => m.id === 17) || list.find((m) => m.sound) || list[0];
+  $("match").value = first.id; $("match").onchange = () => { load(+$("match").value); $("match").blur(); };
+  load(first.id); draw();
+})();
+</script>
+</body>
+</html>

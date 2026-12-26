@@ -109,6 +109,12 @@ def append_event(match_id: int, event: dict[str, Any]) -> None:
         conn.execute("UPDATE matches SET events = ? WHERE id = ?", (json.dumps(events), match_id))
 
 
+def replace_events(match_id: int, events: list[dict[str, Any]]) -> None:
+    """Sustituye los cambios que va guardando el análisis (cuando corrige uno anterior)."""
+    with connect() as conn:
+        conn.execute("UPDATE matches SET events = ? WHERE id = ?", (json.dumps(events), match_id))
+
+
 def save_corrected_events(match_id: int, events: list[dict[str, Any]]) -> None:
     """Guarda eventos corregidos a mano, ordenados y reetiquetados.
 

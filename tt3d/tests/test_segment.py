@@ -68,3 +68,18 @@ def test_onset_picking_finds_clicks_in_noise():
     o = pick_onsets(flux, k=12)
     assert len(o.times) == len(clicks)
     assert np.allclose(o.times, clicks, atol=hop_s)
+
+
+def test_cuts_set_the_limits_of_each_point():
+    from tt3d.segment.points import Point, use_cuts
+    from tt3d.segment.score import PointEnd
+
+    ends = [PointEnd(20.0, (9, 0, 0, 3), (10, 0, 0, 3), "izq", False), PointEnd(40.0, (10, 0, 0, 3), (10, 0, 0, 4), "der", False)]
+    old = [Point(0, 60, 300, 1.0, 5.0, 0, "izq", flags=["sin_cruces"]), Point(1, 1500, 1800, 25.0, 30.0, 4, "der")]
+    cuts = [dict(start=2, end=5, doubt=False), dict(start=10, end=15, doubt=False), dict(start=17, end=18, doubt=True),
+            dict(start=50, end=55, doubt=False), dict(start=60, end=70, doubt=False)]
+    got = use_cuts(old, ends, cuts, 60.0, 10000)
+    assert (got[0].t_start, got[0].t_end, got[0].winner, got[0].flags) == (10.0, 15.0, "izq", [])  # el último corte seguro
+    assert (got[1].f_start, got[1].f_end) == (1500, 1800)  # sin corte, como estaba
+    assert len(got) == 3 and got[2].winner == "izq" and got[2].t_start == 50.0 and got[2].game_end  # el punto que no se marca
+    assert len(use_cuts([], None, cuts, 60.0, 10000)) == len(cuts)

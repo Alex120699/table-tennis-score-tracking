@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Marcador Tenis de Mesa</title>
+<title>Spinline</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
 :root {
@@ -198,17 +198,156 @@ tbody.static tr:hover { background: none; }
 .tile .n { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
 .tile .s { font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 </style>
+<link rel="icon" href="/static/app.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* ===== Identidad: casi negro, un solo acento amarillo eléctrico, titulares gruesos, etiquetas mono ===== */
+:root:root:root { /* gana a los temas claro/oscuro anteriores */
+  color-scheme: dark;
+  --bg: #0a0a09; --surface-1: #121211; --surface-2: #1b1b19; --border: #262623; --border-strong: #3a3a35;
+  --text-primary: #f5f5f0; --text-secondary: #a9a9a0; --text-muted: #6f6f68;
+  --accent: #f4ff5a; --accent-ink: #0a0a09; --accent-soft: rgba(244,255,90,.12);
+  --series-1: #f4ff5a; --series-2: #7c8cff; --grid: #1f1f1c;
+  --danger: #ff6b5e; --good: #5fe08a; --sel: #ff4d6a;
+  --f-body: "Inter", system-ui, "Segoe UI", sans-serif;
+  --f-head: "Inter Tight", "Inter", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+body {
+  font: 15px/1.5 var(--f-body); letter-spacing: -0.005em;
+  background:
+    radial-gradient(900px 380px at 50% -160px, rgba(244,255,90,.10), transparent 70%),
+    var(--bg);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--accent); color: var(--accent-ink); }
+a { color: var(--accent); }
+
+/* cabecera */
+header.top { background: rgba(10,10,9,.72); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); }
+header.top .in { max-width: 1160px; padding: 12px 20px; }
+header.top .brand { display: flex; align-items: center; gap: 10px; font: 800 17px/1 var(--f-head); letter-spacing: -0.02em; }
+header.top .brand svg { width: 26px; height: 26px; flex: none; }
+header.top .brand small { font: 500 10px/1 var(--f-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted);
+  border: 1px solid var(--border); border-radius: 3px; padding: 3px 5px; }
+header.top nav a { font: 500 12px/1 var(--f-mono); letter-spacing: .06em; text-transform: uppercase; padding: 9px 12px; border-radius: 4px; transition: color .15s, background .15s; }
+header.top nav a:hover { color: var(--text-primary); }
+header.top nav a.active { color: var(--accent-ink); background: var(--accent); }
+#job-pill { font: 500 12px var(--f-mono); color: var(--accent); }
+main { max-width: 1160px; padding: 32px 20px 80px; }
+
+/* tipografía */
+h1 { font: 800 34px/1.08 var(--f-head); letter-spacing: -0.03em; margin-bottom: 8px; }
+.sub { color: var(--text-secondary); }
+.banner { font: 800 40px/1.05 var(--f-head); letter-spacing: -0.035em; margin: 10px 0 6px; }
+section.card h2 { font: 500 12px/1.2 var(--f-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 16px; }
+section.card h2::before { content: ""; width: 6px; height: 6px; background: var(--accent); border-radius: 1px; align-self: center; flex: none; }
+.panel-title { font: 500 11px var(--f-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text-secondary); }
+.hint { color: var(--text-muted); }
+
+/* superficies */
+section.card, .match, .tile {
+  background: linear-gradient(180deg, rgba(255,255,255,.025), transparent 120px), var(--surface-1);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+section.card { padding: 22px; margin-bottom: 18px; }
+.match { transition: border-color .2s, transform .2s, box-shadow .2s; }
+.match:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 10px 30px -12px rgba(244,255,90,.25); }
+.match .players { font: 700 16px/1.25 var(--f-head); letter-spacing: -0.01em; }
+.match .result { font: 600 14px var(--f-mono); color: var(--text-primary); }
+.match .meta { font-family: var(--f-mono); font-size: 12px; }
+.tile { padding: 16px 18px; transition: border-color .2s; }
+.tile:hover { border-color: var(--border-strong); }
+.tile .k { font: 500 11px var(--f-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.tile .n { font: 800 34px/1.1 var(--f-head); letter-spacing: -0.03em; margin-top: 6px; }
+.reading { font: 700 26px var(--f-head); letter-spacing: -0.02em; }
+
+/* controles */
+input[type=text], input[type=search], input[type=number], select { background: #0d0d0c; border-color: var(--border); border-radius: 4px; padding: 9px 12px; transition: border-color .15s, box-shadow .15s; }
+input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+button, .btn { background: transparent; border-color: var(--border-strong); border-radius: 4px; padding: 8px 16px; font-weight: 500; transition: border-color .15s, background .15s, color .15s; }
+button:hover:not(:disabled), .btn:hover { border-color: var(--text-secondary); background: var(--surface-2); }
+button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button.primary:hover:not(:disabled), .btn.primary:hover { background: #fbffa0; border-color: #fbffa0; }
+button.danger { color: var(--danger); border-color: rgba(255,107,94,.35); }
+input[type=range] { accent-color: var(--accent); }
+
+/* chips, pestañas, progreso */
+.badge, .game, .steps3d span, .mark-slots span { border-radius: 4px; font-family: var(--f-mono); font-size: 12px; }
+.game { padding: 7px 11px; background: var(--surface-1); }
+.game b { font-family: var(--f-mono); color: var(--text-primary); }
+.game.active, .steps3d span.running, .mark-slots span.next { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.tabs a { font: 500 12px var(--f-mono); letter-spacing: .06em; text-transform: uppercase; border-radius: 4px 4px 0 0; }
+.tabs a.active { background: var(--surface-1); color: var(--accent); }
+.progress { height: 4px; background: var(--surface-2); border-radius: 2px; }
+.progress > div { background: var(--accent); box-shadow: 0 0 12px rgba(244,255,90,.6); }
+.status { font-family: var(--f-mono); font-size: 12.5px; }
+.legend { font-family: var(--f-mono); font-size: 12px; }
+
+/* tablas */
+table { font-size: 13.5px; }
+th { font: 500 11px var(--f-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); background: var(--surface-1); }
+td { border-bottom-color: var(--grid); }
+tbody tr:hover, tbody tr.sel { background: var(--accent-soft); }
+.cmp-head { font: 700 15px var(--f-head); }
+.cmp-row .lbl { font: 500 11px var(--f-mono); letter-spacing: .06em; text-transform: uppercase; }
+.empty { font-family: var(--f-mono); font-size: 13px; }
+
+/* entrada suave de las tarjetas */
+@media (prefers-reduced-motion: no-preference) {
+  section.card, .match, .tile { animation: rise .35s ease-out both; }
+  .matches .match:nth-child(2), .tiles .tile:nth-child(2) { animation-delay: .04s; }
+  .matches .match:nth-child(3), .tiles .tile:nth-child(3) { animation-delay: .08s; }
+  .matches .match:nth-child(n+4), .tiles .tile:nth-child(n+4) { animation-delay: .12s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+}
+
+/* ── Móvil: solo pantallas estrechas; en PC no cambia nada ── */
+@media (max-width: 700px) {
+  header.top .in { padding: 10px 12px; gap: 8px; }
+  header.top nav { width: 100%; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; margin: 0 -4px; }
+  header.top nav::-webkit-scrollbar { display: none; }
+  header.top nav a { flex: none; padding: 8px 10px; font-size: 11px; white-space: nowrap; }
+  main { padding: 18px 12px 64px; }
+  section.card { padding: 14px; border-radius: 10px; }
+  h1 { font-size: 30px; line-height: 1.08; }
+  .tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  .tabs a { flex: none; white-space: nowrap; padding: 8px 10px; }
+  .chart-wrap { height: 300px; margin-left: -6px; margin-right: -6px; }
+  .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { font-size: 12.5px; }
+  th, td { padding: 6px 8px; }
+  .cmp-head, .cmp-row { grid-template-columns: 1fr minmax(96px, 1.25fr) 1fr; gap: 8px; }
+  .cmp-row .lbl { font-size: 10.5px; letter-spacing: .04em; }
+  .row { flex-wrap: wrap; }
+  img, video, canvas, iframe { max-width: 100%; }
+  .detail-grid > *, .grid2 > * { min-width: 0; }
+}
+</style>
 </head>
 <body>
 <header class="top">
   <div class="in">
-    <a class="brand" href="#/">Marcador TT</a>
+    <a class="brand" href="#/" aria-label="Inicio">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="1" y="1" width="30" height="30" rx="7" fill="#f4ff5a"/>
+        <path d="M6 23 Q13 6 22 15" fill="none" stroke="#0a0a09" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="0.1 4.2"/>
+        <line x1="5" y1="24.5" x2="27" y2="24.5" stroke="#0a0a09" stroke-width="2.2" stroke-linecap="round"/>
+        <circle cx="23.5" cy="17" r="3.6" fill="#0a0a09"/>
+      </svg>
+      Spinline <small>beta</small></a>
     <a id="job-pill" class="hidden" href="#/"></a>
     <nav>
       <a href="#/" data-nav="history">Historial</a>
       <a href="#/jugadores" data-nav="players">Jugadores</a>
       <a href="#/nuevo" data-nav="new">Nuevo análisis</a>
-      <a href="/api/logs" target="_blank" rel="noopener" title="Log general del servidor">Registro</a>
+      <a href="/video">Vídeo</a>
+      <a href="/puntos">Puntos y sonido</a>
+      <a href="/lista">Punto a punto</a>
+      <a href="/golpes">Golpes</a>
     </nav>
   </div>
 </header>
@@ -261,7 +400,7 @@ tbody.static tr:hover { background: none; }
       <div class="grid2">
         <div id="zoom-panel" class="hidden">
           <div class="panel-title">Ajusta el marcador</div>
-          <p class="hint">Arrastra un rectángulo ajustado <b>solo a las cuatro cifras</b>: sin las rayas o el logo de debajo ni la mano del árbitro.</p>
+          <p class="hint">Arrastra un rectángulo ajustado <b>solo a las cuatro cifras</b>: sin hueco vacío por arriba, con un poco de margen a los lados para que quepa un 10, y sin las rayas o el logo de debajo ni la mano del árbitro.</p>
           <canvas id="zoom-canvas" class="pick"></canvas>
         </div>
         <div id="board-panel" class="hidden">
@@ -360,8 +499,10 @@ tbody.static tr:hover { background: none; }
         <div id="m-players" style="font-size:15px;margin-top:4px"></div>
         <div class="banner" id="m-banner"></div>
         <div class="muted" id="m-meta" style="font-size:13px"></div>
+        <div class="games" id="m-games"></div>
       </div>
       <div class="row">
+        <a class="btn primary" id="m-video">Ver vídeo</a>
         <a class="btn" id="m-csv">Descargar CSV</a>
         <a class="btn" id="m-log" target="_blank" rel="noopener">Ver registro</a>
         <button id="m-reanalyze">Reanalizar</button>
@@ -403,7 +544,7 @@ tbody.static tr:hover { background: none; }
       <h2>Marcar la mesa</h2>
       <div class="muted" style="font-size:14px">
         Pulsa las <b>4 esquinas del tablero</b> (en cualquier orden) y después <b>lo alto de cada poste de la red</b>.
-        Arrastra un punto para afinarlo; con las flechas se mueve el último que has tocado.
+        Arrastra un punto para afinarlo: se mueve despacio para acertar con la esquina mirando la lupa (con Shift, a velocidad normal). Un clic sin arrastrar pone el siguiente punto, aunque esté pegado a otro); con las flechas se mueve el último que has tocado.
         Al tener los seis se dibuja la mesa encima para que veas si encaja.
       </div>
       <div class="row" style="margin-top:10px">
@@ -432,6 +573,7 @@ tbody.static tr:hover { background: none; }
     </section>
 
     <section class="card" style="margin-top:14px">
+      <h2>Datos del partido</h2>
       <div class="row">
         <label class="inline">Empieza a la izquierda <input id="m-name1" type="text"></label>
         <label class="inline">Empieza a la derecha <input id="m-name2" type="text"></label>
@@ -447,7 +589,14 @@ tbody.static tr:hover { background: none; }
           <select id="m-first"><option value="">No sé</option><option value="0"></option><option value="1"></option></select>
         </label>
       </div>
-      <div class="games" id="m-games"></div>
+    </section>
+
+    <section class="card" style="margin-top:14px">
+      <h2>Evolución del partido
+        <span class="games" id="m-chart-mode" style="margin:0 0 0 auto">
+          <button class="game" data-mode="points">Punto a punto</button><button class="game" data-mode="time">Por minuto del vídeo</button>
+        </span>
+      </h2>
       <div class="chart-wrap"><canvas id="m-chart" aria-label="Evolución de los puntos de cada jugador"></canvas></div>
       <div class="legend" id="m-legend"></div>
     </section>

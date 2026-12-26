@@ -358,7 +358,7 @@ $("t-num").onchange = (e) => setTime(+e.target.value, true);
 $("btn-load").onclick = async () => {
   const source = $("source").value.trim();
   if (!source) return;
-  try { await api("/api/videos", { source }); S.video = null; pollJob(); }
+  try { await api("/api/videos", { source, replace: replaceId }); S.video = null; pollJob(); }
   catch (e) { setStatus("video-status", e.message, true); }
 };
 $("source").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-load").click(); });
@@ -483,6 +483,22 @@ async function load3d(id) {
   if (T3.state === "running") t3Timer = setTimeout(() => load3d(id), 2000);
 }
 
+// Tiempo restante a ritmo constante: lo que falta al mismo ritmo que lo hecho hasta ahora.
+// Las primeras cifras bailan mucho, así que hasta el primer minuto y el 0,5 % solo se dice lo que lleva.
+function etaText(elapsed, progress) {
+  const took = ` · lleva ${fmtDuration(elapsed)}`;
+  if (elapsed < 60 || progress < 0.005) return `${took} · calculando el tiempo restante…`;
+  const left = elapsed * (1 - progress) / progress;
+  const end = new Date(Date.now() + left * 1000).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  return `${took} · quedan ~${fmtDuration(left)} (hacia las ${end})`;
+}
+function fmtDuration(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+}
+
 function render3d(id) {
   const s = T3, show = (el, on) => $(el).classList.toggle("hidden", !on);
   show("m-3d", s.available && M && M.status === "done");
@@ -490,14 +506,18 @@ function render3d(id) {
   let text = "";
   if (running) {
     const elapsed = s.started ? Date.now() / 1000 - s.started : 0;
-    const eta = s.progress > 0.03 ? elapsed * (1 - s.progress) / s.progress : null;
-    text = `${(s.progress * 100).toFixed(0)} %` + (s.message ? ` · ${s.message}` : "") + (eta ? ` · quedan ~${fmt(eta)}` : "");
+    // En "Bola y red 3D" el avance oficial es el de la parte más atrasada, y la red 3D no informa mientras
+    // genera sus datos (se queda en un 3 % fijo): para estimar el tiempo cuenta la bola, que es lo largo.
+    let p = s.progress;
+    const ball = (s.steps || []).find((x) => x.name === "ball"), m = /bola (\d+) %/.exec(s.message || "");
+    if (s.step === "ball" && ball && m) p += 0.42 * (Math.max(+m[1] / 100, ball.progress) - ball.progress);  // 0,42: peso del paso
+    text = `${(s.progress * 100).toFixed(0)} %` + (s.message ? ` · ${s.message}` : "") + etaText(elapsed, p);
   } else if (s.state === "error") text = `Error: ${s.error || "desconocido"}`;
   else if (s.state === "stopped") text = "Detenido; se puede reanudar donde iba";
   else if (s.state === "interrupted") text = "Se interrumpió; se puede reanudar donde iba";
   else if (s.state === "done") text = s.stale ? "Hecho, pero el marcador se ha corregido después: conviene repetirlo" : "Completo";
   else if (!s.configured) text = "Falta marcar la mesa en el vídeo (4 esquinas y los 2 postes de la red)";
-  else text = "Listo para lanzar; tarda alrededor de una hora";
+  else text = "Listo para lanzar; tarda alrededor de media hora";
   $("m-3d-text").textContent = text;
   $("m-3d-text").classList.toggle("error", s.state === "error");
   show("m-3d-bar", running);
@@ -566,8 +586,12 @@ function renderMark() {
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const line = (pts) => pts.map(([x, y]) => `${(x * W).toFixed(1)},${(y * H).toFixed(1)}`).join(" ");
   let h = "";
-  if (MK.outline) for (const ln of MK.outline)
-    h += `<polyline points="${line(ln)}" fill="none" stroke="${MK.ok ? "#22c55e" : "#ef4444"}" stroke-width="${2 * k}" stroke-linejoin="round"/>`;
+  // outline: [tablero, línea central, red]. La red va en el azul de los postes para no confundirla con la mesa.
+  if (MK.outline) MK.outline.forEach((ln, j) => {
+    const net = j === 2, color = net ? (MK.ok ? "#38bdf8" : "#fb923c") : (MK.ok ? "#22c55e" : "#ef4444");
+    h += `<polyline points="${line(ln)}" fill="none" stroke="${color}" stroke-width="${2 * k}" stroke-linejoin="round"` +
+      `${net ? ` stroke-dasharray="${8 * k} ${4 * k}"` : ""}/>`;
+  });
   MK.pts.forEach(([x, y], i) => {
     const cx = x * W, cy = y * H, r = 9 * k, c = i < 4 ? "#facc15" : "#38bdf8";
     h += `<g><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#000" stroke-width="${4 * k}" opacity=".55"/>` +
@@ -599,10 +623,11 @@ function markNear(ev) {  // índice del punto a menos de 14 px de pantalla, o -1
   });
   return best;
 }
-function drawLens(ev) {
+function drawLens(ev, at) {  // at: [x, y] en fracción de la imagen; por defecto, donde está el puntero
   const img = $("mk-img"), lens = $("mk-lens");
   if (!img.naturalWidth) return;
-  const r = img.getBoundingClientRect(), fx = (ev.clientX - r.left) / r.width, fy = (ev.clientY - r.top) / r.height;
+  const r = img.getBoundingClientRect();
+  const [fx, fy] = at || [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
   lens.classList.remove("hidden");
   lens.classList.toggle("right", fx < 0.35 && fy < 0.45);
   const z = 5, n = 200 / z, ctx = lens.getContext("2d");  // 40 px de la imagen ampliados 5 veces
@@ -634,23 +659,51 @@ async function checkMark() {
   renderMark();
 }
 
+// Pulsar sobre un punto ya puesto es ambiguo cuando faltan puntos (una esquina pegada a un poste):
+// si se arrastra, se mueve ese punto; si se suelta sin moverse, se pone el siguiente punto ahí.
+let mkPending = null;  // { i, x, y, ev }: pulsación sobre el punto i aún sin decidir
+// Al arrastrar, el punto se mueve a 1/4 de la velocidad del ratón para afinar con la lupa (con Shift, a la par).
+const MK_FINE = 0.25;
+let mkDragFrom = null;  // { x, y, pt }: dónde empezó el arrastre
+function startMarkDrag(i, x, y) { MK.sel = MK.drag = i; mkDragFrom = { x, y, pt: [...MK.pts[i]] }; }
+function dragMarkPos(ev) {
+  const r = $("mk-img").getBoundingClientRect(), k = ev.shiftKey ? 1 : MK_FINE;
+  const clamp = (v) => Math.min(1, Math.max(0, v));
+  return [clamp(mkDragFrom.pt[0] + k * (ev.clientX - mkDragFrom.x) / r.width),
+          clamp(mkDragFrom.pt[1] + k * (ev.clientY - mkDragFrom.y) / r.height)];
+}
 $("mk-stage").addEventListener("pointerdown", (ev) => {
   if (ev.button !== 0) return;
   ev.preventDefault();
+  try { $("mk-stage").setPointerCapture(ev.pointerId); } catch { /* puntero ya soltado */ }
   let i = markNear(ev);
+  if (i >= 0 && MK.pts.length < 6) {
+    mkPending = { i, x: ev.clientX, y: ev.clientY, pos: markPos(ev) };
+    MK.sel = i; renderMark(); drawLens(ev);
+    return;
+  }
   if (i < 0) {
     if (MK.pts.length >= 6) return;
     MK.pts.push(markPos(ev)); i = MK.pts.length - 1;
   }
-  MK.sel = MK.drag = i;
-  try { $("mk-stage").setPointerCapture(ev.pointerId); } catch { /* puntero ya soltado */ }
-  markChanged(); drawLens(ev);
+  startMarkDrag(i, ev.clientX, ev.clientY);
+  markChanged(); drawLens(ev, MK.pts[i]);
 });
 $("mk-stage").addEventListener("pointermove", (ev) => {
-  if (MK.drag >= 0) { MK.pts[MK.drag] = markPos(ev); MK.outline = null; MK.ok = false; renderMark(); }
-  drawLens(ev);
+  if (mkPending && Math.hypot(ev.clientX - mkPending.x, ev.clientY - mkPending.y) > 4) {
+    startMarkDrag(mkPending.i, mkPending.x, mkPending.y); mkPending = null;  // es un arrastre: se mueve el punto existente
+  }
+  if (MK.drag >= 0) {
+    MK.pts[MK.drag] = dragMarkPos(ev); MK.outline = null; MK.ok = false; renderMark();
+    drawLens(ev, MK.pts[MK.drag]);
+  } else drawLens(ev);
 });
-$("mk-stage").addEventListener("pointerup", () => { if (MK.drag >= 0) { MK.drag = -1; markChanged(); } });
+$("mk-stage").addEventListener("pointerup", () => {
+  if (mkPending) {  // clic sin mover: punto nuevo, aunque esté pegado a otro
+    MK.pts.push(mkPending.pos); MK.sel = MK.pts.length - 1; mkPending = null; markChanged(); return;
+  }
+  if (MK.drag >= 0) { MK.drag = -1; markChanged(); }
+});
 $("mk-stage").addEventListener("pointerleave", () => { if (MK.drag < 0) $("mk-lens").classList.add("hidden"); });
 window.addEventListener("keydown", (ev) => {
   if ($("m-mark").classList.contains("hidden") || MK.sel < 0 || MK.sel >= MK.pts.length) return;
@@ -677,7 +730,7 @@ $("m-3d-mark").onclick = openMark;
 
 $("m-3d-start").onclick = async () => {
   const id = currentMatchId, redo = T3 && T3.state === "done" ? ["ball", "match3d", "players"] : undefined;
-  if (redo && !confirm("Se repetirá el análisis 3D entero (alrededor de una hora). ¿Seguir?")) return;
+  if (redo && !confirm("Se repetirá el análisis 3D entero (alrededor de media hora). ¿Seguir?")) return;
   try { T3 = await api(`/api/matches/${id}/3d`, redo ? { redo } : {}); render3d(id); t3Timer = setTimeout(() => load3d(id), 1500); }
   catch (e) { $("m-3d-text").textContent = e.message; $("m-3d-text").classList.add("error"); }
 };
@@ -715,10 +768,9 @@ function matchOnJob(j) {
   if (!running) return;
   $("m-progress").style.width = (j.progress * 100).toFixed(1) + "%";
   const elapsed = Date.now() / 1000 - j.started_at;
-  const eta = j.progress > 0.01 ? elapsed * (1 - j.progress) / j.progress : null;
   const r = j.last_reading;
   $("m-progress-text").textContent = j.progress === 0 ? j.message :
-    `${fmt(j.current_time)} / ${fmt(M?.duration || 0)}` + (eta ? ` · quedan ~${fmt(eta)}` : "") +
+    `${fmt(j.current_time)} / ${fmt(M?.duration || 0)}` + etaText(elapsed, j.progress) +
     ` · última lectura: ${r ? `${r[0]} (${r[1]}) – (${r[2]}) ${r[3]}` : "ilegible"}`;
 }
 
@@ -745,6 +797,7 @@ function renderMatch() {
   renderStats(M.stats, nm);
   $("m-swap-info").textContent = M.swap === "auto" ? `(${M.swap_detected ? "detectado: sí" : "detectado: no"})` : "";
   $("m-csv").href = `/api/matches/${M.id}/csv`;
+  $("m-video").href = `/video#${M.id}`;
   $("m-log").href = `/api/matches/${M.id}/log`;
   $("m-running").classList.toggle("hidden", M.status !== "running");
 
@@ -1080,7 +1133,11 @@ async function showPlayer(key) {
 $("p-h2h").onclick = (e) => { const tr = e.target.closest("tr[data-key]"); if (tr) location.hash = `#/jugador/${encodeURIComponent(tr.dataset.key)}`; };
 $("p-matches").onclick = (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) location.hash = `#/partido/${tr.dataset.id}`; };
 
-// Gráfica: líneas verticales en cada cambio de juego + cursor vertical al pasar el ratón.
+// Gráfica del partido, con dos vistas:
+//  · "points" (principal): una barra por punto, hacia arriba si lo gana el primer jugador y hacia abajo si
+//    lo gana el segundo; eje X = número de punto del partido.
+//  · "time": puntos de cada jugador en el juego frente al minuto del vídeo.
+// Las líneas discontinuas separan los juegos (overlay.marks: posición en unidades del eje X).
 const overlayPlugin = {
   id: "overlay",
   afterDatasetsDraw(c, _a, opts) {
@@ -1088,13 +1145,17 @@ const overlayPlugin = {
     ctx.save();
     ctx.strokeStyle = css("--text-muted"); ctx.setLineDash([4, 4]); ctx.lineWidth = 1;
     ctx.fillStyle = css("--text-secondary"); ctx.font = "12px system-ui"; ctx.textAlign = "left";
-    (opts.games || []).forEach((g, i) => {
-      const px = x.getPixelForValue(g.t / 60);
-      ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
-      ctx.fillText(`Juego ${i + 1}: ${g.points[0]}–${g.points[1]}`, Math.min(px + 4, a.right - 90), a.top + 12);
+    const marks = opts.marks || [];
+    marks.forEach((m, i) => {
+      const px = x.getPixelForValue(m.x);
+      if (m.line !== false) { ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke(); }
+      // Si la etiqueta no cabe hasta la siguiente línea (móvil), se usa la corta: "J1".
+      const room = (i + 1 < marks.length ? x.getPixelForValue(marks[i + 1].x) : a.right) - px - 8;
+      const text = m.short && ctx.measureText(m.label).width > room ? m.short : m.label;
+      ctx.fillText(text, Math.min(px + 4, a.right - ctx.measureText(text).width - 2), a.top + 12);
     });
     const act = c.tooltip?.getActiveElements() || [];
-    if (act.length) {
+    if (act.length && opts.cursor) {
       ctx.setLineDash([]);
       ctx.beginPath(); ctx.moveTo(act[0].element.x, a.top); ctx.lineTo(act[0].element.x, a.bottom); ctx.stroke();
     }
@@ -1102,41 +1163,140 @@ const overlayPlugin = {
   },
 };
 
+// Reconstruye quién ganó cada punto a partir de los cambios de marcador. Si el OCR se saltó varios
+// puntos de golpe, se reparten en el orden más probable y se marcan como "orden aproximado".
+function pointSequence(pl, games) {
+  const seq = [];
+  const add = (game, from, to, finalWinner) => {
+    const d = [Math.max(0, to[0] - from[0]), Math.max(0, to[1] - from[1])];
+    const unordered = d[0] + d[1] > 1;
+    // al cerrar un juego, el último punto es del ganador
+    const order = finalWinner === undefined ? [0, 1] : [1 - finalWinner, finalWinner];
+    const score = [...from];
+    order.forEach((k) => { for (let n = 0; n < d[k]; n++) { score[k]++; seq.push({ winner: k, game, score: [...score], unordered }); } });
+  };
+  let game = 0, cur = [0, 0];
+  pl.forEach((p) => {
+    const g = p.games[0] + p.games[1];
+    while (game < g) {  // juegos que terminan antes de este cambio
+      if (games[game]) add(game, cur, games[game].points, games[game].winner);
+      game++; cur = [0, 0];
+    }
+    add(game, cur, p.points); cur = [...p.points];
+  });
+  if (games[game]) add(game, cur, games[game].points, games[game].winner);  // último juego, cerrado por deducción
+  return seq;
+}
+
+let chartMode = localStorage.getItem("chartMode") || "points";
+$("m-chart-mode").onclick = (e) => {
+  const b = e.target.closest("button[data-mode]"); if (!b || b.dataset.mode === chartMode) return;
+  chartMode = b.dataset.mode; localStorage.setItem("chartMode", chartMode);
+  if (chart) { chart.destroy(); chart = null; }
+  drawChart(M.players, M.games, M.names, M.status === "running" ? (job?.current_time ?? null) : M.duration);
+};
+
 function drawChart(pl, games, nm, endT) {
+  document.querySelectorAll("#m-chart-mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === chartMode));
+  const c1 = css("--series-1"), c2 = css("--series-2"), grid = css("--grid"), tick = css("--text-secondary");
+  $("m-legend").innerHTML = `<span><i style="background:${c1}"></i>${esc(nm[0])}</span><span><i style="background:${c2}"></i>${esc(nm[1])}</span>` +
+    (chartMode === "points" ? `<span>○ Punto de juego</span><span>◆ Punto de partido</span>` : "");
+  const built = chartMode === "points" ? pointsChart(pl, games, nm, c1, c2) : timeChart(pl, games, nm, endT, c1, c2);
+  if (chart && chart.config.type === built.type) {
+    chart.data = built.data; chart.options.plugins.overlay.marks = built.marks;
+    Object.assign(chart.options.scales, built.scales(grid, tick)); chart.update("none"); return;
+  }
+  if (chart) chart.destroy();
+  chart = new Chart($("m-chart"), {
+    type: built.type, data: built.data, plugins: [overlayPlugin],
+    options: {
+      animation: false, maintainAspectRatio: false,
+      interaction: built.interaction,
+      scales: built.scales(grid, tick),
+      plugins: { legend: { display: false }, overlay: { marks: built.marks, cursor: built.cursor }, tooltip: built.tooltip },
+    },
+  });
+}
+
+function pointsChart(pl, games, nm, c1, c2) {
+  const seq = pointSequence(pl, games);
+  const marks = [], lines = [[], []];
+  // Punto de juego: tras este punto, un jugador está a uno de ganar el juego (10 o más y por delante).
+  // Si ese juego le da el partido, es punto de partido.
+  const need = Math.ceil((M.best_of || 5) / 2);
+  const wonBefore = (k, game) => games.slice(0, game).filter((g) => g.winner === k).length;
+  seq.forEach((p) => {
+    const won = (j) => p.score[j] >= 11 && p.score[j] - p.score[1 - j] >= 2;  // juego ya terminado
+    const k = [0, 1].find((j) => p.score[j] >= 10 && p.score[j] > p.score[1 - j] && !won(j));
+    p.pressure = k === undefined ? null : { k, match: wonBefore(k, p.game) + 1 >= need };
+  });
+  seq.forEach((p, i) => {
+    if (i === 0 || seq[i - 1].game !== p.game) {
+      const g = games[p.game];
+      marks.push({ x: i + 0.5, line: i > 0, label: `Juego ${p.game + 1}${g ? `: ${g.points[0]}–${g.points[1]}` : ""}`, short: `J${p.game + 1}` });
+      // cada juego es un tramo aparte que empieza en 0 (el null corta la línea entre juegos)
+      lines.forEach((d) => { if (i > 0) d.push({ x: i + 0.5, y: null, i: null }); d.push({ x: i + 0.5, y: 0, i: null }); });
+    }
+    lines.forEach((d, k) => d.push({ x: i + 1, y: p.score[k], i,
+      gp: p.pressure?.k === k ? (p.pressure.match ? "match" : "game") : null }));
+  });
+  return {
+    type: "line", cursor: true,
+    data: { datasets: [
+      { label: nm[0], data: lines[0], borderColor: c1, backgroundColor: c1 },
+      { label: nm[1], data: lines[1], borderColor: c2, backgroundColor: c2 },
+    ].map((d) => ({ ...d, spanGaps: false, borderWidth: 2, pointHitRadius: 6,
+      // punto de juego: aro grande; punto de partido: rombo grande
+      pointRadius: (c) => (c.raw?.gp ? 6 : 2), pointHoverRadius: (c) => (c.raw?.gp ? 7 : 4),
+      pointStyle: (c) => (c.raw?.gp === "match" ? "rectRot" : "circle"),
+      pointBorderWidth: (c) => (c.raw?.gp ? 2.5 : 1),
+      pointBackgroundColor: (c) => (c.raw?.gp === "game" ? css("--surface-1") || "#fff" : d.borderColor) })) },
+    marks,
+    interaction: { mode: "index", intersect: false },
+    scales: (grid, tick) => ({
+      x: { type: "linear", min: 0.5, max: Math.max(seq.length, 1) + 0.5, title: { display: true, text: "Punto del partido", color: tick },
+           grid: { color: grid }, ticks: { color: tick, stepSize: 10, callback: (v) => (Number.isInteger(v) ? v : "") } },
+      y: { beginAtZero: true, title: { display: true, text: "Puntos en el juego", color: tick },
+           grid: { color: grid }, ticks: { color: tick, precision: 0 } },
+    }),
+    tooltip: {
+      filter: (item) => item.raw.i != null,
+      callbacks: {
+        title: (items) => {
+          const p = seq[items[0]?.raw.i]; if (!p) return "";
+          const lines = [`Punto ${items[0].raw.i + 1} · juego ${p.game + 1}`, `Lo gana ${nm[p.winner]}${p.unordered ? " (orden aproximado)" : ""}`];
+          if (p.pressure) lines.push(`${p.pressure.match ? "Punto de partido" : "Punto de juego"} para ${nm[p.pressure.k]}`);
+          return lines;
+        },
+        label: (item) => `${item.dataset.label}: ${item.parsed.y}`,
+      },
+    },
+  };
+}
+
+function timeChart(pl, games, nm, endT, c1, c2) {
   const pts = (i) => {
     const d = pl.map((p) => ({ x: p.t / 60, y: p.points[i] }));
     // Prolonga el último marcador hasta el instante actual (o el final del vídeo).
     if (d.length) d.push({ x: Math.max(endT ?? 0, pl[pl.length - 1].t) / 60, y: pl[pl.length - 1].points[i] });
     return d;
   };
-  const c1 = css("--series-1"), c2 = css("--series-2");
-  const data = {
-    datasets: [
+  return {
+    type: "line", cursor: true,
+    data: { datasets: [
       { label: nm[0], data: pts(0), borderColor: c1, backgroundColor: c1 },
       { label: nm[1], data: pts(1), borderColor: c2, backgroundColor: c2 },
-    ].map((d) => ({ ...d, stepped: true, borderWidth: 2, pointRadius: 0, pointHitRadius: 10, pointHoverRadius: 4 })),
+    ].map((d) => ({ ...d, stepped: true, borderWidth: 2, pointRadius: 0, pointHitRadius: 10, pointHoverRadius: 4 })) },
+    marks: games.map((g, i) => ({ x: g.t / 60, label: `Juego ${i + 1}: ${g.points[0]}–${g.points[1]}`, short: `J${i + 1}` })),
+    interaction: { mode: "index", intersect: false },
+    scales: (grid, tick) => ({
+      x: { type: "linear", title: { display: true, text: "Minuto del vídeo", color: tick },
+           grid: { color: grid }, ticks: { color: tick, callback: (v) => fmt(v * 60) } },
+      y: { beginAtZero: true, title: { display: true, text: "Puntos en el juego", color: tick },
+           grid: { color: grid }, ticks: { color: tick, precision: 0 } },
+    }),
+    tooltip: { callbacks: { title: (items) => fmt(items[0].parsed.x * 60) } },
   };
-  $("m-legend").innerHTML = `<span><i style="background:${c1}"></i>${esc(nm[0])}</span><span><i style="background:${c2}"></i>${esc(nm[1])}</span>`;
-  if (chart) { chart.data = data; chart.options.plugins.overlay.games = games; chart.update("none"); return; }
-  const grid = css("--grid"), tick = css("--text-secondary");
-  chart = new Chart($("m-chart"), {
-    type: "line", data, plugins: [overlayPlugin],
-    options: {
-      animation: false, maintainAspectRatio: false,
-      interaction: { mode: "index", intersect: false },
-      scales: {
-        x: { type: "linear", title: { display: true, text: "Minuto del vídeo", color: tick },
-             grid: { color: grid }, ticks: { color: tick, callback: (v) => fmt(v * 60) } },
-        y: { beginAtZero: true, title: { display: true, text: "Puntos en el juego", color: tick },
-             grid: { color: grid }, ticks: { color: tick, precision: 0 } },
-      },
-      plugins: {
-        legend: { display: false },
-        overlay: { games },
-        tooltip: { callbacks: { title: (items) => fmt(items[0].parsed.x * 60) } },
-      },
-    },
-  });
 }
 
 // =========================================================== arranque

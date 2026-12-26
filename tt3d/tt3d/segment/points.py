@@ -6,12 +6,14 @@ Señales:
 - **marcador** (si hay): cada cambio cierra un punto y dice quién lo ganó. Fija cuántos puntos hay; el punto k
   es la última racha de cruces antes de que se vea el marcador k.
 - **audio** (si hay): el último transitorio fuerte poco después del último cruce afina el final del punto.
+- **cortes** (``cuts.json``, si lo deja la plataforma): cuándo empieza y acaba cada punto según la red de imagen y
+  sonido o la corrección a mano. Mandan sobre los cruces, que solo se usan donde no hay corte.
 """
 from __future__ import annotations
 
 import json
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -154,6 +156,36 @@ def segment_points(cross: list[tuple[int, int]], fps: float, n_frames: int, cfg:
     return points
 
 
+def use_cuts(points: list[Point], ends: list[PointEnd] | None, cuts: list[dict], fps: float, n_frames: int) -> list[Point]:
+    """Cambia los límites de cada punto por los de su corte (``{start, end, doubt}`` en segundos).
+
+    El corte del punto es el último seguro antes de que cambie el marcador: los anteriores son saques repetidos.
+    Tras el último cambio leído queda el punto final, que el árbitro no suele marcar. Sin marcador, cada corte es
+    un punto."""
+    def span(c):
+        a, b = max(0, int(round(c["start"] * fps))), min(n_frames - 1, int(round(c["end"] * fps)))
+        return dict(f_start=a, f_end=b, t_start=round(a / fps, 2), t_end=round(b / fps, 2))
+
+    cuts = sorted(cuts, key=lambda c: c["start"])
+    if not ends:
+        return [Point(k, crossings=0, **span(c)) for k, c in enumerate(cuts)]
+    prev, out = 0.0, []
+    for p, e in zip(points, ends):
+        inside = [c for c in cuts if prev < (c["start"] + c["end"]) / 2 <= e.t]
+        inside = [c for c in inside if not c.get("doubt")] or inside
+        if inside:
+            p = replace(p, flags=[], **span(inside[-1]))
+        out.append(p)
+        prev = e.t
+    e = ends[-1]
+    a, _, _, b = e.after
+    rest = [c for c in cuts if (c["start"] + c["end"]) / 2 > e.t]
+    if rest and max(a, b) >= 10 and a != b:  # bola de juego sin más lecturas: la ganó quien iba por delante
+        out.append(Point(len(out), crossings=0, winner="izq" if a > b else "der", score_before=list(e.after),
+                         score_after=[a + (a > b), *e.after[1:3], b + (b > a)], game_end=True, **span(rest[0])))
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------------
 def _heuristic_candidates(cfg: MatchCfg, acfg: ActivityCfg, out_dir: Path, backend: str, log):
     cache = out_dir / "activity.json"
@@ -224,7 +256,10 @@ def run_segmentation(cfg: MatchCfg, out_dir: str | Path, backend: str = "auto", 
         src = f"db:{mid}"
 
     points = segment_points(cross, info.fps, info.frames, cfg.segment, ends, ons)
-    res = dict(video=cfg.video, fps=info.fps, frames=info.frames, score_source=src,
+    cuts = out_dir / "cuts.json"
+    if cuts.is_file():
+        points = use_cuts(points, ends, json.loads(cuts.read_text(encoding="utf-8")), info.fps, info.frames)
+    res = dict(video=cfg.video, fps=info.fps, frames=info.frames, score_source=src, cuts=cuts.is_file(),
                odd_score_changes=[asdict(o) if hasattr(o, "__dataclass_fields__") else o for o in odd],
                n_crossings=len(cross), timings=timings, points=[asdict(p) for p in points])
     (out_dir / "points.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")

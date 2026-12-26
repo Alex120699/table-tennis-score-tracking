@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vídeo · Spinline</title>
+<style>
+:root { color-scheme: dark; --bg:#111110; --card:#1a1a19; --soft:#232321; --line:#33322f; --text:#f0efec; --dim:#c3c2b7; --muted:#8f8e86; --accent:#3987e5; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,"Segoe UI",sans-serif; }
+header { display:flex; gap:12px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-wrap:wrap; }
+header a { color:var(--text); text-decoration:none; } header a:first-child { font-weight:700; } #edit { margin-left:auto; }
+main { max-width:1500px; margin:0 auto; padding:12px 16px 40px; display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px; align-items:start; }
+select, button, .btn { font:inherit; color:var(--text); background:var(--soft); border:1px solid var(--line); border-radius:6px; padding:5px 10px; text-decoration:none; display:inline-block; }
+select { max-width:min(560px,100%); }
+button { cursor:pointer; } button:hover, .btn:hover { border-color:var(--muted); } button:disabled { opacity:.5; cursor:default; }
+.primary { background:var(--accent); border-color:var(--accent); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+#stage { position:relative; aspect-ratio:16/9; background:#000; border-radius:8px; overflow:hidden; container-type:size; cursor:pointer; }
+#stage video { position:absolute; inset:0; width:100%; height:100%; visibility:hidden; } #stage video.live { visibility:visible; }
+:fullscreen#stage, #stage:fullscreen { border-radius:0; }
+#stage.fill { position:fixed; left:50%; top:50%; z-index:9; width:min(100vw,177.78dvh); transform:translate(-50%,-50%); border-radius:0; box-shadow:0 0 0 200vmax #000; }
+/* con el móvil en vertical se gira la imagen, así que da igual que tenga el giro bloqueado */
+@media (orientation:portrait) { #stage.fill { width:min(100dvh,177.78vw); transform:translate(-50%,-50%) rotate(90deg); } } #exit { display:none; position:absolute; right:12px; top:12px; } #stage.fill #exit { display:block; }
+#msg { position:absolute; inset:0; display:grid; place-items:center; text-align:center; padding:20px; color:var(--dim); pointer-events:none; }
+/* mismas medidas que el marcador del MP4, en tantos por ciento de la altura (1080 = 100) */
+#board { position:absolute; left:4cqh; top:4cqh; border-radius:.74cqh; overflow:hidden; background:rgba(13,22,33,.92); color:#fff; font-family:"Segoe UI",system-ui,sans-serif; pointer-events:none; }
+#board .t { font-size:1.67cqh; line-height:2.96cqh; padding:0 1.48cqh; color:#b0c0d0; }
+#board .r { display:flex; height:4.63cqh; align-items:stretch; border-top:1px solid #3c4e60; font-weight:700; line-height:4.6cqh; }
+#board .c { width:1.02cqh; border-right:1px solid rgba(255,255,255,.43); }
+#board .s { width:3.2cqh; display:grid; place-items:center; } #board .s.on::after { content:""; width:1.11cqh; height:1.11cqh; border-radius:50%; background:#ff7a29; }
+#board .n { flex:1; font-size:2.5cqh; padding-right:2.2cqh; white-space:nowrap; }
+#board .g, #board .p { width:5cqh; text-align:center; font-size:2.87cqh; } #board .g { background:#213142; } #board .p { background:#ff7a29; color:#0d1621; }
+.bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+#seek { width:100%; margin:10px 0 0; accent-color:var(--accent); display:block; } #now { font-variant-numeric:tabular-nums; color:var(--dim); }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:14px; } .card h2 { font-size:15px; margin:0 0 8px; } .card p { margin:6px 0; color:var(--dim); font-size:14px; }
+.file { border-top:1px solid var(--line); padding-top:8px; margin-top:10px; font-size:14px; } .file .btn { margin-top:6px; } .old { color:#e2b33c; } .bad { color:#e66767 !important; }
+progress { width:100%; accent-color:var(--accent); }
+#list { max-height:46vh; overflow:auto; margin:0 -6px; }
+#list h3 { font-size:13px; color:var(--muted); margin:8px 6px 4px; font-weight:600; }
+#list button { display:flex; width:100%; justify-content:space-between; background:none; border-color:transparent; padding:4px 6px; font-variant-numeric:tabular-nums; } #list button:hover { background:var(--soft); } #list button.on { background:var(--accent); }
+#list small { color:var(--muted); } #list .on small { color:#fff; }
+@media (max-width:900px) { main { grid-template-columns:minmax(0,1fr); padding:8px 8px 30px; } #edit { margin-left:0; } #list { max-height:none; } }
+</style>
+</head>
+<body>
+<header><a href="/">Spinline</a><span>Vídeo</span><select id="match" aria-label="Partido"></select><a id="edit" href="/puntos">Corregir puntos</a></header>
+<main>
+  <div>
+    <div id="stage"><video playsinline preload="auto"></video><video playsinline preload="auto"></video><div id="board" hidden></div><div id="msg">Cargando…</div><button id="exit" aria-label="Salir de pantalla completa">✕</button></div>
+    <input type="range" id="seek" min="0" step="0.1" value="0" aria-label="Posición en el vídeo">
+    <div class="bar">
+      <button id="play" class="primary">▶ Ver</button><button id="prev">◀ Punto</button><button id="next">Punto ▶</button><span id="now"></span>
+      <label style="margin-left:auto">Calidad <select id="quality"><option value="source">Original</option><option value="light">Ligera (móvil)</option></select></label>
+      <button id="full">Pantalla completa</button>
+    </div>
+  </div>
+  <aside>
+    <section class="card"><h2>Exportar</h2>
+      <div class="bar" style="margin-top:0"><select id="height" aria-label="Calidad del archivo"></select><button id="export" class="primary">Exportar vídeo</button></div>
+      <div id="job" hidden><p id="jobText"></p><progress id="bar" max="1" value="0"></progress><button id="stop">Cancelar</button></div>
+      <p id="err" class="bad" role="alert" hidden></p><div id="files"></div></section>
+    <section class="card"><h2>Puntos</h2><div id="list"></div></section>
+  </aside>
+</main>
+<script>
+const $ = (i) => document.getElementById(i), stage = $("stage"), vids = [...stage.querySelectorAll("video")];
+let id = 0, D = null, starts = [], total = 0, cur = 0, live = 0, playing = false, token = 0, dragging = false, shown = "";
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const label = (h) => (h === 2160 ? "4K" : `${h}p`);
+async function api(url, body) {
+  const r = await fetch(url, body === undefined ? undefined : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "No se ha podido conectar con Spinline");
+  return d;
+}
+function say(text) { $("msg").textContent = text; $("msg").hidden = !text; }
+
+// ---------------------------------------------------------------- reproductor
+// Dos vídeos: mientras uno enseña un punto, el otro espera ya colocado en el siguiente, y así el salto no se nota.
+const url = () => ($("quality").value === "light" ? `/api/video/${id}/light` : `/api/video/${id}/source`);
+function park(k, i) { const v = vids[k]; v.pause(); v.muted = true; v.dataset.cut = i; if (D.cuts[i]) v.currentTime = D.cuts[i].start; }
+function show(i, at = 0, exact = false) {
+  if (!D || !D.cuts[i]) return;
+  const other = 1 - live, ready = !exact && +vids[other].dataset.cut === i;
+  if (ready) { vids[live].pause(); live = other; }
+  const v = vids[live];
+  cur = i; v.dataset.cut = i;
+  if (!ready) v.currentTime = D.cuts[i].start + at;
+  vids.forEach((x, k) => x.classList.toggle("live", k === live));
+  v.muted = false;
+  if (playing) start(v); else v.pause();
+  park(1 - live, i + 1); mark(); tick(true);
+}
+function start(v) { v.play().catch((e) => { if (e.name !== "AbortError") { playing = false; buttons(); } }); }
+// El iPhone solo deja sonar solo a los vídeos que ya se han puesto en marcha con un toque: se tocan los dos.
+let unlocked = false;
+function unlock() {
+  if (unlocked) return;
+  unlocked = true; const v = vids[1 - live];
+  v.muted = false; v.play().then(() => { if (v !== vids[live] || !playing) v.pause(); if (v !== vids[live]) { v.muted = true; v.currentTime = D.cuts[+v.dataset.cut]?.start || 0; } }).catch(() => {});
+}
+function toggle() {
+  if (!D || !D.cuts.length) return;
+  unlock();
+  const v = vids[live], c = D.cuts[cur];
+  playing = !playing;
+  if (playing && cur === D.cuts.length - 1 && v.currentTime >= c.end - .05) return show(0), buttons();
+  playing ? start(v) : v.pause(); buttons();
+}
+function buttons() { $("play").textContent = playing ? "❚❚ Parar" : "▶ Ver"; }
+function tick(force) {
+  if (!D || !D.cuts.length) return;
+  const v = vids[live], c = D.cuts[cur];
+  if (playing && !v.seeking && v.currentTime >= c.end) {
+    if (cur < D.cuts.length - 1) return show(cur + 1);
+    playing = false; v.pause(); buttons();
+  }
+  const t = v.seeking && !force ? null : Math.min(Math.max(v.currentTime, c.start), c.end), pos = t === null ? null : starts[cur] + t - c.start;
+  if (pos !== null) { if (!dragging) $("seek").value = pos; $("now").textContent = `${fmt(pos)} / ${fmt(total)} · punto ${cur + 1} de ${D.cuts.length}`; board(t >= c.change, c); }
+}
+(function loop() { tick(); requestAnimationFrame(loop); })();
+function board(after, c) {
+  const [p, g] = after ? c.after : c.before, server = after ? null : c.server, key = JSON.stringify([id, p, g, server]);
+  if (key === shown) return;
+  shown = key; const b = $("board"); b.hidden = false; b.replaceChildren();
+  const el = (cls, text = "") => { const d = document.createElement("div"); d.className = cls; d.textContent = text; return d; };
+  if (D.title) b.append(el("t", D.title));
+  D.players.forEach((name, i) => {
+    const r = el("r");
+    if (D.shirts[i]) { const s = el("c"); s.style.background = D.shirts[i]; r.append(s); }
+    r.append(el(server === i ? "s on" : "s"), el("n", name), el("g", g[i]), el("p", p[i])); b.append(r);
+  });
+}
+function goto(pos) { let i = starts.findLastIndex((s) => s <= pos); i = Math.max(0, i); show(i, Math.min(pos - starts[i], D.cuts[i].end - D.cuts[i].start - .1), true); }
+function mark() {
+  $("list").querySelectorAll("button").forEach((b, i) => {
+    b.classList.toggle("on", i === cur);
+    if (i === cur) { const l = $("list"), y = b.offsetTop - l.offsetTop; if (y < l.scrollTop || y > l.scrollTop + l.clientHeight - 40) l.scrollTop = y - l.clientHeight / 2; }
+  });
+}
+function list() {
+  const box = $("list"); box.replaceChildren(); let game = -1;
+  D.cuts.forEach((c, i) => {
+    const n = c.before[1][0] + c.before[1][1];
+    if (n !== game) { game = n; const h = document.createElement("h3"); h.textContent = `Juego ${n + 1}`; box.append(h); }
+    const b = document.createElement("button"), a = document.createElement("span"), s = document.createElement("small");
+    a.textContent = `${c.before[0][0]}–${c.before[0][1]}`; s.textContent = `${Math.round(c.end - c.start)} s`; b.append(a, s); b.onclick = () => show(i, 0, true); box.append(b);
+  });
+}
+function source() {
+  const u = url(); say("Cargando…");
+  vids.forEach((v) => { v.src = u; });
+}
+vids.forEach((v, k) => {
+  v.onloadedmetadata = v.onplaying = () => { if (k === live) say(""); };
+  v.onerror = () => { if (k !== live || !D) return; if ($("quality").value === "source" && D.light) { $("quality").value = "light"; source(); show(cur, 0, true); } else say("El navegador no puede abrir este vídeo. Expórtalo para verlo."); };
+});
+
+// ---------------------------------------------------------------- exportar
+function files() {
+  const box = $("files"); box.replaceChildren();
+  D.exports.forEach((f) => {
+    const d = document.createElement("div"), t = document.createElement("div"), a = document.createElement("a"); d.className = "file";
+    const size = f.size > 1e9 ? `${(f.size / 1e9).toFixed(1).replace(".", ",")} GB` : `${Math.round(f.size / 1e6)} MB`;
+    t.textContent = `${label(f.height)} · ${size} · ${new Date(f.made * 1000).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`; d.append(t);
+    if (!f.current) { const o = document.createElement("div"); o.className = "old"; o.textContent = "Has cambiado algo desde entonces: expórtalo otra vez para actualizarlo."; d.append(o); }
+    a.className = "btn"; a.href = `/api/video/${id}/${f.height}.mp4`; a.textContent = `Descargar ${label(f.height)}`; d.append(a);
+    const w = document.createElement("a"); w.className = "btn"; w.style.marginLeft = "6px"; w.href = a.href + "?ver"; w.target = "_blank"; w.textContent = "Abrir"; d.append(w); box.append(d);
+  });
+}
+function fail(text) { $("err").textContent = text; $("err").hidden = !text; }
+let timer = 0, was = "";
+async function poll() {
+  clearTimeout(timer);
+  let j; try { j = await api("/api/video/job"); } catch { timer = setTimeout(poll, 3000); return; }
+  const run = j.state === "running"; $("job").hidden = !run; $("export").disabled = run;
+  if (run) {
+    const name = j.match_id === id ? "" : ` de ${$("match").querySelector(`option[value="${j.match_id}"]`)?.textContent || "otro partido"}`;
+    $("jobText").textContent = j.done < j.total ? `Montando el ${label(j.height)}${name}: punto ${j.done} de ${j.total}` : "Uniendo los puntos…"; $("bar").value = j.done / j.total;
+    timer = setTimeout(poll, 1000);
+  } else if (was === "running") {
+    if (j.state === "error") fail(j.error);
+    if (j.match_id === id) { D.exports = (await api(`/api/video/${id}`)).exports; files(); }
+  }
+  was = j.state;
+}
+$("export").onclick = async () => { fail(""); try { await api(`/api/video/${id}/export`, { height: +$("height").value }); was = "running"; } catch (e) { fail(e.message); } poll(); };
+$("stop").onclick = async () => { $("jobText").textContent = "Cancelando…"; try { await api("/api/video/stop", {}); } catch (e) { fail(e.message); } };
+
+// ---------------------------------------------------------------- partido
+async function load(mid) {
+  const mine = ++token; id = mid; playing = false; buttons(); D = null; shown = ""; $("board").hidden = true; $("list").replaceChildren(); $("files").replaceChildren(); fail(""); say("Cargando…");
+  vids.forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); });
+  $("match").value = mid; $("edit").href = `/puntos#${mid}`; $("export").disabled = true;
+  let d; try { d = await api(`/api/video/${mid}`); } catch (e) { if (mine === token) say(e.message); return; }
+  if (mine !== token) return;
+  D = d; total = 0; starts = d.cuts.map((c) => { const s = total; total += c.end - c.start; return s; }); $("seek").max = total;
+  $("height").replaceChildren(...[2160, 1080, 720].filter((h) => h <= d.height).map((h) => new Option(label(h), h)));
+  $("quality").options[1].disabled = !d.light; if (!d.light) $("quality").value = "source";
+  files(); list(); poll();
+  if (!d.cuts.length) return say("Este partido todavía no tiene puntos.");
+  source(); show(0, 0, true);
+}
+$("play").onclick = toggle; stage.onclick = toggle;
+$("prev").onclick = () => show(Math.max(0, cur - 1), 0, true); $("next").onclick = () => show(cur + 1);
+$("seek").oninput = () => { dragging = true; goto(+$("seek").value); }; $("seek").onchange = () => { dragging = false; };
+$("quality").onchange = () => { const at = vids[live].currentTime - D.cuts[cur].start; source(); show(cur, Math.max(0, at), true); };
+// el iPhone no tiene pantalla completa para esto: se llena la ventana, y se sale con el botón ✕
+$("full").onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {}); else stage.classList.add("fill"); };
+const lying = matchMedia("(orientation:landscape) and (pointer:coarse) and (max-height:500px)");
+lying.onchange = () => { if (!stage.requestFullscreen) stage.classList.toggle("fill", lying.matches); };  // al tumbar el iPhone, se llena sola
+$("exit").onclick = (e) => { e.stopPropagation(); stage.classList.remove("fill"); };
+document.onkeydown = (e) => {
+  if (e.target.matches("select,input,button,a") && e.key !== "f") return;
+  const f = { " ": toggle, ArrowLeft: $("prev").onclick, ArrowRight: $("next").onclick, f: $("full").onclick }[e.key];
+  if (f && D) { e.preventDefault(); f(); }
+};
+if (matchMedia("(pointer:coarse)").matches) $("quality").value = "light";  // en el móvil, por defecto, la que no va a tirones
+$("match").onchange = () => { location.hash = $("match").value; };
+onhashchange = () => { const n = +location.hash.slice(1); if (n && n !== id) load(n); };
+(async () => {
+  try {
+    const all = (await api("/api/matches")).filter((m) => m.status !== "running");
+    $("match").replaceChildren(...all.map((m) => new Option(m.title || `${m.player_a} vs ${m.player_b}`, m.id)));
+    if (!all.length) return say("Todavía no hay partidos.");
+    load(+location.hash.slice(1) || all[0].id);
+  } catch (e) { say(e.message); }
+})();
+</script>
+</body>
+</html>

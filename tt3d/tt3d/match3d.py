@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .ball.link import link
+from .ball.link import link, whole
 from .ball.physics import Physics
 from .ball.rally import Event, fit_rally, select_events, trim_ends
 from .calib.table import calibrate
@@ -69,7 +69,7 @@ def _one_point(args):
     chains = link(det, p["f_start"] - 30, p["f_end"] + 30)
     if not chains:
         return dict(row, status="sin_bola")
-    m = chains[0]
+    m = whole(chains)
     obs = {f: (v[0] * s, v[1] * s) for f, v in m.frames.items()}
     k = []
     source = "kinematics"
@@ -145,10 +145,11 @@ def run_match3d(cfg, run_dir, points=None, clip_src: str | None = None, viewer_s
         from .lift.infer import lift_chain
         from .lift.net import load as load_lift
         net = load_lift(cfg.lift_model)
+        table = np.asarray(cfg.calibration.image_points, float) / cfg.zone.scale
         for p in P:
             ch = link(det, p["f_start"] - 30, p["f_end"] + 30)
             if ch:
-                ev, _, _, _ = lift_chain(net, {f: v[:2] for f, v in ch[0].frames.items()})
+                ev, _, _, _ = lift_chain(net, {f: v[:2] for f, v in whole(ch).frames.items()}, table=table)
                 lift[p["id"]] = [(f, k) for f, k, _ in ev]
         log(f"  red primero 3D: eventos de {len(lift)} puntos")
     jobs = []

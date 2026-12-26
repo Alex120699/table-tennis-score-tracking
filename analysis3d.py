@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 import db
+import rally_web
+import score_tracker
 
 log = logging.getLogger("analysis3d")
 
@@ -156,7 +158,7 @@ def download_4k(source: str, on_progress) -> str:
 
     VIDEOS.mkdir(parents=True, exist_ok=True)
     opts = {
-        "format": "bv*[height<=2160][vcodec^=vp09]+ba/bv*[height<=2160][vcodec^=vp9]+ba/bv*[height<=2160]+ba/b",
+        "format": score_tracker.FORMAT_HIGH_RES.format(h=2160),
         "outtmpl": str(VIDEOS / "%(id)s_%(height)sp_3d.%(ext)s"),
         "merge_output_format": "mkv",
         "noplaylist": True, "quiet": True, "noprogress": True,
@@ -296,8 +298,13 @@ def start(match: Any, table_points: list[list[float]] | None = None, reference_t
                     video = download_4k(match["source"], hook)
                 db.save_3d(match_id, video_4k=video)
             fps, width, height = _video_info(video)
+            preview = match["video_path"] if match["video_path"] != video else None
+            if not preview and height > 1080 and str(match["source"]).startswith(("http://", "https://")):
+                # marcador leído en 4K: los jugadores y el visor siguen usando la versión ligera de 1080p
+                _write_status(match_id, step="download", message="Descargando la versión de 1080p…")
+                preview = score_tracker.resolve_video(match["source"], {"download": {"max_height": 1080}})[0]
             request = {
-                "video": video, "preview_video": match["video_path"] if match["video_path"] != video else None,
+                "video": video, "preview_video": preview,
                 "db_match": match_id, "table_points": table_points,
                 "image_points": [[x * width, y * height] for x, y in table_points], "players": [match["player_a"], match["player_b"]],
                 "reference_frame": int(round((reference_t or 0.0) * fps)),
@@ -306,6 +313,9 @@ def start(match: Any, table_points: list[list[float]] | None = None, reference_t
             d.mkdir(parents=True, exist_ok=True)
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1), encoding="utf-8")
             (d / "match.yaml").unlink(missing_ok=True)  # se rehace con la petición
+            cuts = rally_web.cuts_of(match_id)  # cuándo empieza y acaba cada punto: el 3D busca la bola ahí dentro
+            if cuts["source"] in ("red", "a mano"):
+                (d / "cuts.json").write_text(json.dumps(cuts["cuts"]), encoding="utf-8")
             reuse_lift(match_id, request["image_points"])
             cmd = [str(tt3d_python()), "-m", "tt3d.cli", "pipeline", "--run", str(d), "--request", str(d / "request.json")]
             if redo:

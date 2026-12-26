@@ -43,3 +43,10 @@ def test_static_false_detection_is_dropped():
     ch = link(det, 100, 199)[0]
     assert len(ch.frames) >= 95
     assert max(abs(v[0] - (400 + 6.0 * (f - 100))) for f, v in ch.frames.items()) < 1.0
+
+
+def test_whole_joins_the_pieces_next_to_the_main_chain():
+    from tt3d.ball.link import Chain, whole
+    piece = lambda a, b, w: Chain({f: [f, 0, 1.0] for f in range(a, b)}, w)
+    m = whole([piece(100, 200, 90), piece(40, 80, 30), piece(300, 320, 10), piece(150, 160, 8)])
+    assert (m.start, m.end) == (40, 199) and len(m.frames) == 140  # ni el lejano ni el que se solapa

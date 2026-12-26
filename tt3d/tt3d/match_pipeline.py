@@ -28,6 +28,7 @@ from .config import NET_POST_X, NET_TOP_Y, TABLE_HALF_L, TABLE_HALF_W, TABLE_Y
 
 TT3D_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BALL_MODEL = TT3D_ROOT / "models" / "ballnet.pt"
+UNIVERSAL_LIFT = TT3D_ROOT / "runs" / "universal" / "lift.pt"  # vale para cualquier cámara; sin ella, una por partido
 LIFT_EPOCHS, LIFT_RALLIES = 12, 100000
 MAX_CALIB_ERR = 15.0  # px (medios): por encima, los clics de la mesa están mal
 
@@ -65,7 +66,7 @@ def build_config(req: dict, run: Path) -> dict:
     hull = cv2.convexHull(P.astype(np.float32))[:, 0]
     cfg = dict(video=req["video"], zone=dict(scale=scale, zone=list(zone), polygon=np.round(hull).tolist()),
                calibration=calib, ball_model=req.get("ball_model") or str(DEFAULT_BALL_MODEL),
-               lift_model=str(run / "lift_v1.pt"))
+               lift_model=str(UNIVERSAL_LIFT if UNIVERSAL_LIFT.is_file() else run / "lift_v1.pt"))
     if req.get("preview_video"):
         cfg["preview_video"] = req["preview_video"]
     if req.get("db_match") is not None:

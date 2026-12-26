@@ -143,6 +143,17 @@ def link(det: dict, f0: int, f1: int, cfg: LinkCfg = LinkCfg()) -> list[Chain]:
     return chains
 
 
+def whole(chains: list[Chain], max_gap: int = 45) -> Chain:
+    """La cadena principal con los trozos que encajan justo antes o después (la bola se perdió un momento)."""
+    fr = dict(chains[0].frames)
+    weight = chains[0].weight
+    for c in chains[1:]:
+        if 0 < min(fr) - c.end <= max_gap or 0 < c.start - max(fr) <= max_gap:
+            fr = {**c.frames, **fr}
+            weight += c.weight
+    return Chain(fr, weight)
+
+
 def _predict(cur: dict, f: int, side: int, win: int):
     """Posición en ``f`` extrapolada con una parábola (en u y v) de la cadena a un lado (side=-1 antes, +1 después)."""
     fs = [g for g in range(f + side, f + side * (win + 1), side) if g in cur]

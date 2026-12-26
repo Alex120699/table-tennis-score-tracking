@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Punto a punto · Spinline</title>
+<style>
+:root { color-scheme:dark; --bg:#111110; --card:#1a1a19; --soft:#232321; --line:#33322f; --text:#f0efec; --muted:#a3a29a; --accent:#3987e5; --p0:#1f8a7d; --p1:#7a5fc4; --warn:#e8b04a; }
+* { box-sizing:border-box; } [hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,"Segoe UI",sans-serif; }
+header { display:flex; gap:12px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--card); }
+header a { color:var(--text); font-weight:700; text-decoration:none; }
+button, select { font:inherit; color:var(--text); background:var(--soft); border:1px solid var(--line); border-radius:8px; padding:9px 12px; cursor:pointer; touch-action:manipulation; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+main { max-width:1000px; margin:0 auto; padding:12px 14px 40px; }
+#bar { display:flex; flex-wrap:wrap; gap:8px; } #match { flex:1 1 260px; min-width:0; } #only.on { background:var(--text); color:#111; }
+#top { position:sticky; top:0; z-index:2; background:var(--bg); padding:8px 0; } #box { position:relative; width:100%; max-width:calc(56vh * 16 / 9); aspect-ratio:16/9; margin:0 auto; overflow:hidden; border-radius:8px; background:#000; } video { display:block; width:100%; height:100%; }
+#marks { position:absolute; inset:0; pointer-events:none; } #marks b { position:absolute; transform:translate(-50%,-100%); white-space:nowrap; color:#fff; font-size:clamp(14px,2.4vw,20px); line-height:1.2; border-radius:8px; padding:4px 10px; box-shadow:0 2px 10px rgba(0,0,0,.6); }
+#ctl { display:flex; gap:8px; max-width:calc(56vh * 16 / 9); margin:8px auto 0; } #ctl button { flex:1; } #ctl .on { background:var(--text); color:#111; }
+#cur { max-width:calc(56vh * 16 / 9); margin:8px auto 0; } #cur p { margin:0 0 4px; }
+.hits button { font-size:14px; border-radius:7px; padding:7px 10px; color:#fff; border:0; } .p0 { background:var(--p0); } .p1 { background:var(--p1); }
+.k { display:inline-block; min-width:1.5em; margin-left:6px; padding:0 4px; border-radius:5px; text-align:center; font-weight:800; border:1.5px solid #fff; } .k.derecha { background:#fff; color:#111; }
+.hits .off { background:none; color:var(--muted); border:1px solid var(--line); text-decoration:line-through; } .hits .now, .hits .sel { outline:3px solid #fff; }
+#edit { max-width:calc(56vh * 16 / 9); margin:8px auto 0; border:1px solid var(--line); border-radius:10px; padding:8px 10px; background:var(--card); } #edit p { margin:0 0 6px; } #edit div { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:6px; } #edit button { flex:1; padding:11px 4px; }
+#edit .on { background:var(--text); color:#111; } #edit .p0, #edit .p1 { color:#fff; border:0; }
+#ctl2 { display:flex; gap:8px; max-width:calc(56vh * 16 / 9); margin:8px auto 0; } #ctl2 button { flex:1; } #done.on { background:#2c6b45; } .p.ok .s::after { content:" ✓"; color:#7fd0a0; }
+.hits i.now { outline:3px solid #fff; }
+.help { color:var(--muted); font-size:14px; margin:8px 0; } .bad { color:#ff8b80; }
+#sum { display:flex; flex-wrap:wrap; gap:6px 22px; margin:10px 0; } #sum b { font-size:20px; font-variant-numeric:tabular-nums; } #sum span { color:var(--muted); font-size:13px; display:block; }
+h2 { font-size:16px; margin:20px 0 6px; }
+.p { display:grid; grid-template-columns:64px 1fr auto; gap:4px 12px; align-items:center; width:100%; text-align:left; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:9px 12px; margin-bottom:6px; }
+.p.on { border-color:var(--accent); } .p .s { font-size:18px; font-weight:700; font-variant-numeric:tabular-nums; } .p.again { opacity:.7; }
+.p .w { min-width:0; } .p .t { color:var(--muted); font-size:13px; text-align:right; font-variant-numeric:tabular-nums; }
+.hits { grid-column:2 / -1; display:flex; flex-wrap:wrap; gap:4px; } .hits i { font-style:normal; font-size:12px; border-radius:6px; padding:2px 7px; color:#fff; }
+.hits i.gap { background:none; color:var(--warn); border:1px dashed var(--warn); }
+.warn { grid-column:2 / -1; color:var(--warn); font-size:13px; }
+</style>
+</head>
+<body>
+<header><a href="/">Spinline</a><span>Punto a punto</span></header>
+<main>
+  <div id="bar"><select id="match" aria-label="Partido"></select><button id="only" aria-pressed="false">Solo con avisos</button></div>
+  <div id="top" hidden>
+    <div id="box"><video id="v" controls playsinline preload="none"></video><div id="marks" aria-hidden="true"></div></div>
+    <div id="ctl"><button id="prev">◀ Anterior</button><button id="again">Repetir</button><button id="slow" aria-pressed="false">Más lento</button><button id="next">Siguiente ▶</button></div>
+    <div id="cur"></div>
+    <div id="edit" hidden><p id="which"></p><div id="opts"></div></div>
+    <div id="ctl2"><button id="add">＋ Falta un golpe</button><button id="done" aria-pressed="false">Punto revisado</button></div>
+  </div>
+  <div id="sum"></div>
+  <p class="help" id="msg">Cargando…</p>
+  <div id="list"></div>
+</main>
+<script>
+const $ = (i) => document.getElementById(i), WARN = { falta_saque: "no se vio el saque", falta_golpe: "falta un golpe en medio", falta_final: "falta el último golpe", sin_golpes: "no se detectó ningún golpe", corte_aproximado: "inicio y fin aproximados" };
+const NAME = { derecha: "derecha", reves: "revés", descartado: "no es golpe", aire: "no la toca", acabado: "punto ya acabado" };
+const OPTS = [["derecha", "Derecha"], ["reves", "Revés"], ["aire", "No la toca"], ["acabado", "Punto ya acabado"], ["descartado", "No es golpe"]];
+let data = null, only = false, stop = Infinity, loaded = 0, now = null, slow = false, sel = null, adding = false;
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const short = (i, p) => p.players[i].split(" ")[0];
+const END = { ganador: (p) => `golpe ganador de ${short(p.winner, p)}`, saque_directo: (p) => `saque directo de ${short(p.winner, p)}`, saque_fallado: (p) => `saque fallado de ${short(1 - p.winner, p)}`,
+  red: (p) => `fallo de ${short(1 - p.winner, p)} a la red`, fuera: (p) => `${short(1 - p.winner, p)} la echa fuera`, fallo: (p) => `fallo de ${short(1 - p.winner, p)}` };
+function chip(tag, s, p, serve) {  // el color es el jugador; la letra, derecha o revés
+  const off = !p.strokes.includes(s), c = el(tag, off ? "off" : `p${s.who}`, `${short(s.who, p)}${off ? " " + NAME[s.kind] : serve ? " saque" : ""}`); c.dataset.id = s.id;
+  if (!off) { const k = el("span", `k ${s.kind}`, s.kind === "derecha" ? "D" : "R"); k.setAttribute("aria-label", NAME[s.kind]); c.append(k); } return c;
+}
+function row(p) {
+  const b = el("button", "p" + (p.n ? "" : " again") + (p.done ? " ok" : "")), w = el("div", "w");
+  b.append(el("span", "s", p.kind === "sin_marcador" ? "?" : `${p.after[0]}–${p.after[1]}`));
+  w.textContent = p.kind === "sin_marcador" ? "Punto con el marcador sin leer" : p.n ? `Punto de ${short(p.winner, p)}` : "Sin punto (se repite)";
+  if (p.server != null) w.append(el("span", "help", ` · saca ${short(p.server, p)}`));
+  b.append(w, el("span", "t", `${clock(p.start)} · ${p.seconds.toFixed(1).replace(".", ",")} s`));
+  if (p.strokes.length) {
+    const h = el("div", "hits"); let last = null;
+    if (p.checks.includes("falta_saque")) h.append(el("i", "gap", "saque ?"));
+    for (const s of p.strokes) { if (s.who === last) h.append(el("i", "gap", "?")); h.append(chip("i", s, p, s.serve)); last = s.who; }
+    if (p.checks.includes("falta_final")) h.append(el("i", "gap", "final ?"));
+    b.append(h);
+  }
+  if (p.ending) w.append(el("span", "help", " · " + END[p.ending](p)));
+  if (p.checks.length) b.append(el("div", "warn", "Aviso: " + p.checks.map((c) => WARN[c]).join(", ")));
+  b.point = p; b.onclick = (e) => { play(p, b); const s = p.strokes.find((x) => x.id === e.target.closest("[data-id]")?.dataset.id); if (s) pick(s); }; return b;
+}
+function play(p, b) {
+  const v = $("v"); $("top").hidden = false; document.querySelector(".p.on")?.classList.remove("on"); b.classList.add("on");
+  if (loaded !== p.match) { v.src = `/api/rally/${p.match}/video.mp4`; loaded = p.match; }
+  now = b; sel = null; adding = false; panel(); stop = p.end; v.playbackRate = v.defaultPlaybackRate = slow ? 0.4 : 1; v.currentTime = p.start; v.play().catch(() => {});
+}
+function panel() {  // el punto que se está viendo, con sus golpes para tocarlos
+  const p = now.point, h = el("div", "hits"), all = [...p.strokes, ...p.dropped].sort((x, y) => x.t - y.t); shown = "";
+  for (const s of all) {
+    const c = chip("button", s, p, s.serve); c.classList.toggle("sel", sel === s.id); if (s.reviewed) c.append(" ✓");
+    c.onclick = () => pick(s); h.append(c);
+  }
+  $("cur").replaceChildren(el("p", "", `${now.querySelector(".s").textContent} · ${now.querySelector(".w").textContent}`), all.length ? h : el("p", "warn", "No se detectó ningún golpe"));
+  $("done").classList.toggle("on", p.done); $("done").setAttribute("aria-pressed", p.done); $("done").textContent = p.done ? "Revisado ✓" : "Punto revisado"; $("ctl2").hidden = !data.has_strokes;
+  const s = all.find((x) => x.id === sel), opt = (text, cls, f) => { const b = el("button", cls, text); b.onclick = f; return b; }; $("edit").hidden = !s && !adding; $("which").className = "";
+  if (adding) {
+    $("which").textContent = "Deja el vídeo justo cuando golpea y elige quién y cómo:";
+    $("opts").replaceChildren(opt("◀ Un poco antes", "", () => nudge(-1)), opt("Un poco después ▶", "", () => nudge(1)), ...[0, 1].flatMap((w) => [["derecha", "derecha"], ["reves", "revés"]].map(([k, n]) => opt(`${short(w, p)} ${n}`, `p${w}`, () => add(w, k)))), opt("Cancelar", "", () => { adding = false; panel(); }));
+  } else if (s) {
+    $("which").textContent = `¿Qué hace ${short(s.who, p)} aquí?`;
+    $("opts").replaceChildren(...OPTS.map(([k, n]) => { const b = opt(s.added && k === "descartado" ? "Borrar" : n, k === s.kind ? "on" : "", () => mark(s, k)); b.dataset.k = k; b.setAttribute("aria-pressed", k === s.kind); return b; }).filter((b) => !(s.added && ["aire", "acabado"].includes(b.dataset.k))));
+  }
+}
+const nudge = (d) => { const v = $("v"); v.pause(); stop = Infinity; v.currentTime += d / 15; };
+$("add").onclick = () => {  // si iba andando, se vuelve un poco atrás: siempre se pulsa tarde
+  const v = $("v"); if (!now) return; if (!v.paused) { v.pause(); v.currentTime -= 0.3 * v.playbackRate; } stop = Infinity; adding = true; sel = null; panel();
+};
+const send = async (method, url, body) => { const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); if (!r.ok) throw 0; };
+async function save(job, after) {  // guarda, vuelve a pedir la lista y deja el mismo punto delante
+  const id = data.id, p = now.point;
+  try {
+    await job(p); const d = await (await fetch(`/api/timeline/${id}`)).json(); if (data.id !== id || !now) return;
+    const mine = now.point; data = d; now.point = d.points.find((x) => x.match === mine.match && x.start === mine.start); const y = scrollY; draw(); scrollTo(0, y); after?.(); panel();
+  } catch { $("edit").hidden = false; $("which").className = "bad"; $("which").textContent = "No se ha guardado: comprueba la conexión y vuelve a intentarlo."; }
+}
+const add = (who, kind) => { const t = $("v").currentTime; save((p) => { if (t < p.start - 0.8 || t > p.end + 0.8) throw 0; return send("POST", `/api/timeline/${p.match}/strokes`, { t, who, kind }); }, () => { adding = false; }); };
+$("done").onclick = () => { if (!now) return; const on = !now.point.done; save((p) => send("PUT", `/api/timeline/${p.match}/reviewed`, { start: p.start, end: p.end, done: on }), () => { adding = false; sel = null; if (on) step(1); }); };
+function pick(s) {  // enseña ese golpe y pregunta qué es
+  const v = $("v"); sel = s.id; adding = false; panel(); v.currentTime = Math.max(0, s.t - 0.7); stop = s.t + 0.8; v.play().catch(() => {});
+}
+const mark = (s, kind) => save(() => send("PUT", s.added ? `/api/timeline/strokes/${s.id}` : `/api/strokes/${s.id}`, { kind }));
+const SHOW = [-0.1, 0.6]; let shown = "";  // la etiqueta sale justo al golpear y se queda un momento
+function marks() {
+  const v = $("v"), t = v.currentTime;
+  const on = now ? data.points.filter((p) => p.match === now.point.match).flatMap((p) => p.strokes).filter((s) => t >= s.t + SHOW[0] && t <= s.t + SHOW[1]) : [], key = on.map((s) => s.id).join();
+  if (key !== shown) {
+    shown = key; document.querySelectorAll(".now").forEach((e) => e.classList.remove("now"));
+    $("marks").replaceChildren(...on.map((s) => {
+      const m = el("b", `p${s.who}`, NAME[s.kind].toUpperCase() + (s.serve ? " · saque" : "")), [x, y] = s.at || [s.who ? 0.75 : 0.25, 0.2];
+      m.style.left = `${Math.min(88, Math.max(12, x * 100))}%`; m.style.top = `${Math.min(80, Math.max(12, y * 100 - 1))}%`;
+      document.querySelectorAll(`.hits [data-id="${s.id}"]`).forEach((e) => e.classList.add("now")); return m;
+    }));
+    for (const m of $("marks").children) { const w = $("marks").clientWidth, half = m.offsetWidth / 2 + 4; m.style.left = `${Math.min(w - half, Math.max(half, m.offsetLeft))}px`; }
+  }
+  requestAnimationFrame(marks);
+}
+marks();
+$("v").ontimeupdate = () => { if (now && $("v").currentTime >= stop) { stop = Infinity; $("v").pause(); } };
+function step(d) {
+  const all = [...document.querySelectorAll(".p")], b = all[all.indexOf(now) + d];
+  if (b) { play(b.point, b); scrollTo({ top: scrollY + b.getBoundingClientRect().top - $("top").offsetHeight - 12, behavior: "smooth" }); }
+}
+$("prev").onclick = () => step(-1); $("next").onclick = () => step(1); $("again").onclick = () => { if (now) play(now.point, now); };
+$("slow").onclick = () => { slow = !slow; $("slow").classList.toggle("on", slow); $("slow").setAttribute("aria-pressed", slow); $("v").playbackRate = $("v").defaultPlaybackRate = slow ? 0.4 : 1; };
+function draw() {
+  const s = data.summary, list = $("list"), cell = (n, t) => { const d = el("div"); d.append(el("b", "", n), el("span", "", t)); return d; };
+  $("sum").replaceChildren(); if (data.id === "muestra") $("sum").append(cell(`${data.done} de ${s.points}`, "revisados"));
+  $("sum").append(cell(s.points, "puntos"), cell(clock(s.play_s), "de juego real"));
+  if (data.has_strokes) $("sum").append(cell(`${s.with_strokes} de ${s.points}`, "puntos con golpes"), cell(s.complete, "sin ningún hueco"), cell(s.rally_mean == null ? "–" : String(s.rally_mean).replace(".", ","), "golpes por punto"));
+  $("msg").className = "help"; $("msg").textContent = data.has_strokes ? data.id === "muestra" ? "Mira cada punto entero. Corrige los golpes que estén mal, añade los que falten y pulsa «Punto revisado»." : "D es derecha y R es revés; el color es el jugador. Toca un punto para verlo y un golpe para corregirlo." : "Este partido no tiene análisis 3D: se ven los puntos, pero no los golpes.";
+  const kept = now && now.point; list.replaceChildren(); let game = 0;
+  for (const p of data.points) {
+    if (only && !p.checks.length && p !== kept) continue;
+    const head = data.id === "muestra" ? `Partido ${p.match} · ${short(0, p)} contra ${short(1, p)}` : `Juego ${p.game}`;
+    if (head !== game) { game = head; list.append(el("h2", "", head)); }
+    const b = row(p); list.append(b); if (p === kept) { now = b; b.classList.add("on"); }
+  }
+  if (!list.children.length) $("msg").textContent = "No hay ningún punto con avisos.";
+}
+async function load() {
+  const id = $("match").value; $("top").hidden = true; $("v").pause(); stop = Infinity; now = null; sel = null; adding = false;
+  try { const r = await fetch(`/api/timeline/${id}`); if (!r.ok) throw 0; const d = await r.json(); if ($("match").value !== id) return; data = d; draw(); history.replaceState(null, "", `?partido=${id}`); }
+  catch { $("msg").className = "help bad"; $("msg").textContent = "No se ha podido cargar este partido."; $("list").replaceChildren(); $("sum").replaceChildren(); }
+}
+$("match").onchange = load;
+$("only").onclick = () => { only = !only; $("only").classList.toggle("on", only); $("only").setAttribute("aria-pressed", only); if (data) draw(); };
+(async () => {
+  try {
+    const all = await (await fetch("/api/timeline")).json(); all.sort((a, b) => b.strokes - a.strokes || b.id - a.id);
+    if (all.some((m) => m.strokes)) all.unshift({ id: "muestra" });
+    $("match").replaceChildren(...all.map((m) => m.id === "muestra" ? new Option("Revisión: 20 puntos para medir", m.id) : new Option(`${m.id} · ${m.title}${m.strokes ? "" : " (sin golpes)"}`, m.id)));
+    const want = new URLSearchParams(location.search).get("partido"); if (all.some((m) => String(m.id) === want)) $("match").value = want;
+    if (all.length) await load(); else $("msg").textContent = "Todavía no hay partidos con los puntos separados.";
+  } catch { $("msg").className = "help bad"; $("msg").textContent = "No se ha podido conectar con Spinline."; }
+})();
+</script>
+</body>
+</html>
